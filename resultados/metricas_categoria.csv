@@ -1,0 +1,20 @@
+﻿modelo,variables,n,accuracy,balanced_accuracy,macro_f1,roc_auc_macro,pr_auc_D,pr_auc_C
+LightGBM,completo,777,0.9601,0.9387,0.938,0.9851,0.9066,0.9515
+XGBoost,completo,777,0.9601,0.9387,0.938,0.9872,0.9107,0.9483
+Gradient Boosting (sklearn),completo,777,0.9562,0.9338,0.9269,0.9863,0.8744,0.9504
+Random Forest,completo,777,0.9472,0.9332,0.915,0.9886,0.8638,0.9485
+MLP (red neuronal),completo,777,0.9202,0.8995,0.8925,0.9788,0.8421,0.8985
+Regresión logística,completo,777,0.9215,0.9157,0.8909,0.987,0.9388,0.9594
+Gradient Boosting (sklearn),indicadores,777,0.5856,0.5552,0.4666,0.8449,0.1313,0.4585
+LightGBM,indicadores,777,0.583,0.553,0.4638,0.8396,0.1177,0.4635
+Regresión logística,indicadores,777,0.5817,0.5529,0.4635,0.8405,0.1293,0.4749
+XGBoost,indicadores,777,0.5817,0.5519,0.4623,0.841,0.1309,0.4637
+Random Forest,indicadores,777,0.5766,0.5471,0.4556,0.8422,0.1338,0.4643
+MLP (red neuronal),indicadores,777,0.5727,0.5455,0.4543,0.8261,0.0983,0.4611
+Persistencia (línea base),rating,777,0.9627,0.9415,0.9444,,,
+LightGBM,rating,777,0.9601,0.9387,0.938,0.9855,0.9069,0.953
+XGBoost,rating,777,0.9601,0.9387,0.938,0.988,0.9001,0.9511
+Gradient Boosting (sklearn),rating,777,0.9575,0.9349,0.9282,0.9846,0.8768,0.944
+Random Forest,rating,777,0.9498,0.9343,0.9162,0.9911,0.9143,0.9587
+MLP (red neuronal),rating,777,0.9382,0.8972,0.9056,0.9842,0.9051,0.9301
+Regresión logística,rating,777,0.9344,0.9252,0.8989,0.9907,0.9397,0.955

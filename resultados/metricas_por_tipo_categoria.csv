@@ -1,0 +1,77 @@
+﻿modelo,variables,tipo,n,accuracy,balanced_accuracy,macro_f1,roc_auc_macro,pr_auc_C,pr_auc_D
+Persistencia (línea base),rating,Banco,372,0.9839,0.8186,0.8142,,,
+Persistencia (línea base),rating,CMAC,200,0.955,0.9029,0.9232,,,
+Persistencia (línea base),rating,CRAC,103,0.9126,0.8809,0.9012,,,
+Persistencia (línea base),rating,Financiera,102,0.951,0.933,0.9483,,,
+Gradient Boosting (sklearn),completo,Banco,372,0.9812,0.8129,0.7779,0.9834,0.5357,
+Gradient Boosting (sklearn),completo,CMAC,200,0.945,0.8947,0.9039,0.9729,0.9485,0.8934
+Gradient Boosting (sklearn),completo,CRAC,103,0.9126,0.8809,0.9012,0.9696,0.9703,0.8999
+Gradient Boosting (sklearn),completo,Financiera,102,0.9314,0.9111,0.9256,0.9785,0.9505,
+Gradient Boosting (sklearn),indicadores,Banco,372,0.8844,0.4357,0.4651,0.8246,0.2549,
+Gradient Boosting (sklearn),indicadores,CMAC,200,0.095,0.25,0.0434,0.6104,0.34,0.149
+Gradient Boosting (sklearn),indicadores,CRAC,103,0.5631,0.25,0.1801,0.4792,0.4933,0.086
+Gradient Boosting (sklearn),indicadores,Financiera,102,0.4804,0.3333,0.2163,0.7945,0.3632,
+Gradient Boosting (sklearn),rating,Banco,372,0.9839,0.8186,0.8142,0.9798,0.527,
+Gradient Boosting (sklearn),rating,CMAC,200,0.945,0.8947,0.9039,0.971,0.9385,0.8925
+Gradient Boosting (sklearn),rating,CRAC,103,0.9126,0.8809,0.9012,0.9699,0.9759,0.9187
+Gradient Boosting (sklearn),rating,Financiera,102,0.9314,0.9111,0.9256,0.9765,0.9469,
+LightGBM,completo,Banco,372,0.9839,0.8186,0.8142,0.9794,0.2786,
+LightGBM,completo,CMAC,200,0.95,0.8994,0.9155,0.9722,0.943,0.9178
+LightGBM,completo,CRAC,103,0.9126,0.8809,0.9012,0.9671,0.9805,0.9861
+LightGBM,completo,Financiera,102,0.9412,0.9262,0.9375,0.9823,0.954,
+LightGBM,indicadores,Banco,372,0.879,0.4242,0.4503,0.8496,0.1738,
+LightGBM,indicadores,CMAC,200,0.095,0.25,0.0434,0.6033,0.3404,0.1307
+LightGBM,indicadores,CRAC,103,0.5631,0.25,0.1801,0.461,0.4903,0.0599
+LightGBM,indicadores,Financiera,102,0.4804,0.3333,0.2163,0.8003,0.3717,
+LightGBM,rating,Banco,372,0.9839,0.8186,0.8142,0.9789,0.277,
+LightGBM,rating,CMAC,200,0.95,0.8994,0.9155,0.9727,0.9479,0.918
+LightGBM,rating,CRAC,103,0.9126,0.8809,0.9012,0.9658,0.9782,0.9861
+LightGBM,rating,Financiera,102,0.9412,0.9262,0.9375,0.9815,0.9512,
+MLP (red neuronal),completo,Banco,372,0.9301,0.7224,0.6907,0.9278,0.1784,
+MLP (red neuronal),completo,CMAC,200,0.945,0.8756,0.8898,0.9867,0.9517,0.9477
+MLP (red neuronal),completo,CRAC,103,0.8641,0.8042,0.8405,0.9733,0.9704,0.8963
+MLP (red neuronal),completo,Financiera,102,0.8922,0.8804,0.8912,0.9721,0.9354,
+MLP (red neuronal),indicadores,Banco,372,0.8575,0.3923,0.4092,0.5292,0.0041,
+MLP (red neuronal),indicadores,CMAC,200,0.095,0.25,0.0434,0.5739,0.3426,0.1043
+MLP (red neuronal),indicadores,CRAC,103,0.5631,0.25,0.1801,0.472,0.5034,0.0749
+MLP (red neuronal),indicadores,Financiera,102,0.4804,0.3333,0.2163,0.7376,0.3592,
+MLP (red neuronal),rating,Banco,372,0.9704,0.6477,0.632,0.9852,0.125,
+MLP (red neuronal),rating,CMAC,200,0.945,0.8862,0.9068,0.9678,0.9222,0.9351
+MLP (red neuronal),rating,CRAC,103,0.8641,0.779,0.8172,0.9671,0.9655,0.9144
+MLP (red neuronal),rating,Financiera,102,0.8824,0.8446,0.8753,0.9866,0.9759,
+Random Forest,completo,Banco,372,0.9758,0.6452,0.6377,0.9212,0.1733,
+Random Forest,completo,CMAC,200,0.915,0.8563,0.8605,0.9776,0.9135,0.8549
+Random Forest,completo,CRAC,103,0.9223,0.9139,0.9178,0.9772,0.981,1.0
+Random Forest,completo,Financiera,102,0.9314,0.9071,0.9275,0.9846,0.9588,
+Random Forest,indicadores,Banco,372,0.8656,0.3908,0.4048,0.7852,0.2527,
+Random Forest,indicadores,CMAC,200,0.095,0.25,0.0434,0.6179,0.3398,0.1529
+Random Forest,indicadores,CRAC,103,0.5631,0.25,0.1801,0.433,0.4941,0.0859
+Random Forest,indicadores,Financiera,102,0.4804,0.3333,0.2163,0.8015,0.3696,
+Random Forest,rating,Banco,372,0.9812,0.8129,0.8107,0.9929,0.3929,
+Random Forest,rating,CMAC,200,0.92,0.879,0.8777,0.9793,0.9437,0.9173
+Random Forest,rating,CRAC,103,0.9223,0.9192,0.9235,0.9812,0.9818,1.0
+Random Forest,rating,Financiera,102,0.9216,0.9043,0.919,0.9825,0.9562,
+Regresión logística,completo,Banco,372,0.9489,0.758,0.8223,0.921,0.507,
+Regresión logística,completo,CMAC,200,0.89,0.8012,0.8043,0.9848,0.9492,0.9597
+Regresión logística,completo,CRAC,103,0.8932,0.8621,0.8797,0.9786,0.9818,0.9861
+Regresión logística,completo,Financiera,102,0.9118,0.89,0.9119,0.9842,0.9595,
+Regresión logística,indicadores,Banco,372,0.8763,0.5841,0.6646,0.7333,0.5027,
+Regresión logística,indicadores,CMAC,200,0.095,0.25,0.0434,0.6032,0.3407,0.1464
+Regresión logística,indicadores,CRAC,103,0.5631,0.25,0.1801,0.4787,0.4933,0.0825
+Regresión logística,indicadores,Financiera,102,0.4804,0.3333,0.2163,0.7966,0.3632,
+Regresión logística,rating,Banco,372,0.9785,0.8118,0.8075,0.9928,0.45,
+Regresión logística,rating,CMAC,200,0.89,0.8012,0.8043,0.9839,0.9485,0.9597
+Regresión logística,rating,CRAC,103,0.9029,0.8788,0.8944,0.9793,0.9816,0.9861
+Regresión logística,rating,Financiera,102,0.8922,0.8641,0.8906,0.9843,0.9573,
+XGBoost,completo,Banco,372,0.9839,0.8186,0.8142,0.9906,0.3333,
+XGBoost,completo,CMAC,200,0.95,0.8994,0.9155,0.9703,0.9372,0.9183
+XGBoost,completo,CRAC,103,0.9126,0.8809,0.9012,0.9823,0.9812,0.9861
+XGBoost,completo,Financiera,102,0.9412,0.9262,0.9375,0.9855,0.9617,
+XGBoost,indicadores,Banco,372,0.8763,0.4185,0.4429,0.8269,0.2561,
+XGBoost,indicadores,CMAC,200,0.095,0.25,0.0434,0.6084,0.34,0.1488
+XGBoost,indicadores,CRAC,103,0.5631,0.25,0.1801,0.4477,0.4919,0.0738
+XGBoost,indicadores,Financiera,102,0.4804,0.3333,0.2163,0.7948,0.3638,
+XGBoost,rating,Banco,372,0.9839,0.8186,0.8142,0.9903,0.3269,
+XGBoost,rating,CMAC,200,0.95,0.8994,0.9155,0.972,0.9421,0.9063
+XGBoost,rating,CRAC,103,0.9126,0.8809,0.9012,0.983,0.9821,0.9861
+XGBoost,rating,Financiera,102,0.9412,0.9262,0.9375,0.9847,0.96,
