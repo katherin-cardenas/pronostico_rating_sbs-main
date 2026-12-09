@@ -1,30 +1,30 @@
 """
-App de Streamlit — Buscador de calificación crediticia por entidad
---------------------------------------------------------------------
-Lee los archivos generados:
-    data/processed/rating_historico_ewma.csv
-    data/processed/rating_mensual_promedio.csv
-    data/processed/proyeccion_ml_septiembre.csv (Machine Learning)
+App de Streamlit para consultar y proyectar calificaciones crediticias (SBS).
+Usa los CSV generados en data/processed/:
+    - rating_historico_ewma.csv
+    - rating_mensual_promedio.csv
+    - proyeccion_ml_septiembre.csv
+    - proyeccion_xgb_septiembre.csv
 
-    Corre con:
-    pip install streamlit altair --break-system-packages
+Ejecucion:
     streamlit run app.py
 """
 
 import os
 import re
+import unicodedata
 from io import BytesIO
 
+import altair as alt
 import pandas as pd
 import streamlit as st
-import altair as alt
 
 PATH_PROCESSED = os.path.join("data", "processed")
 
 ESCALA_ORDINAL = ["D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"]
 NUM_A_RATING = {i: cat for i, cat in enumerate(ESCALA_ORDINAL)}
 
-st.set_page_config(page_title="Calificación crediticia SBS", page_icon="🏦", layout="centered")
+st.set_page_config(page_title="Calificación crediticia SBS", layout="centered")
 
 
 def _prox_periodo(periodo):
@@ -41,7 +41,99 @@ def _prox_periodo(periodo):
     return "Siguiente Periodo"
 
 
-def construir_reporte_excel(entidad, df_historico, df_mensual, df_indicadores, modelo_elegido="EWMA", df_ml=None):
+def _exportar_excel(hojas):
+    output = BytesIO()
+    try:
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            for nombre_hoja, df_hoja in hojas.items():
+                df_hoja.to_excel(writer, sheet_name=nombre_hoja[:31], index=False)
+    except ImportError:
+        with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+            for nombre_hoja, df_hoja in hojas.items():
+                df_hoja.to_excel(writer, sheet_name=nombre_hoja[:31], index=False)
+    return output.getvalue()
+
+
+def _limpiar_texto_cruce(texto):
+    if pd.isna(texto):
+        return ""
+    normalizado = unicodedata.normalize("NFD", str(texto).upper())
+    t = "".join(c for c in normalizado if unicodedata.category(c) != "Mn")
+    for prefijo in ["BANCO DE ", "BANCO ", "BCO. ", "BCO ", "PERU"]:
+        t = t.replace(prefijo, "")
+    return t.strip()
+
+
+def _unificar_indicador(nombre):
+    n = str(nombre).upper()
+    if (
+        "ROE" in n
+        or "RENTABILIDAD PATRIMONIAL" in n
+        or "UTILIDAD NETA ANUALIZADA / PATRIMONIO PROMEDIO" in n
+    ):
+        return "ROE (%)"
+    if "CAPITAL GLOBAL" in n:
+        return "Ratio de Capital Global (%)"
+    return n
+
+
+def _grafico_indicador(df_datos, titulo, color_linea, color_punto):
+    periodos_ordenados = sorted(df_datos["periodo"].unique().tolist())
+    return (
+        alt.Chart(df_datos)
+        .mark_line(
+            point=alt.OverlayMarkDef(color=color_punto, size=70, filled=True, opacity=1),
+            strokeWidth=2.5,
+            color=color_linea,
+        )
+        .encode(
+            x=alt.X("periodo:N", title="Periodo", sort=periodos_ordenados, axis=alt.Axis(labelAngle=-45)),
+            y=alt.Y("valor:Q", title="Porcentaje (%)", scale=alt.Scale(zero=False)),
+            tooltip=["periodo", "indicador_agrupado", "valor"],
+        )
+        .properties(height=280, title=titulo)
+    )
+
+
+def _seleccionar_pronostico_entidad(entidad, fila_hist, modelo_elegido, df_ml=None, df_xgb=None):
+    if "XGBoost" in modelo_elegido and df_xgb is not None and not df_xgb.empty:
+        fila_mod = df_xgb[df_xgb["entidad"] == entidad]
+        if not fila_mod.empty:
+            return (
+                fila_mod["prediccion_num"].iloc[0],
+                fila_mod["Proyeccion_Septiembre_2026"].iloc[0],
+                "XGBoost",
+            )
+        return (
+            fila_hist["calificacion_historica_num"],
+            fila_hist["calificacion_historica_letra"],
+            "EWMA (XGBoost no disponible)",
+        )
+
+    if "Regresión Logística" in modelo_elegido and df_ml is not None and not df_ml.empty:
+        fila_mod = df_ml[df_ml["entidad"] == entidad]
+        if not fila_mod.empty:
+            return (
+                fila_mod["prediccion_num"].iloc[0],
+                fila_mod["Proyeccion_Septiembre_2026"].iloc[0],
+                "Regresión Logística",
+            )
+        return (
+            fila_hist["calificacion_historica_num"],
+            fila_hist["calificacion_historica_letra"],
+            "EWMA (ML no disponible)",
+        )
+
+    return (
+        fila_hist["calificacion_historica_num"],
+        fila_hist["calificacion_historica_letra"],
+        "EWMA",
+    )
+
+
+def construir_reporte_excel(
+    entidad, df_historico, df_mensual, df_indicadores, modelo_elegido="EWMA", df_ml=None, df_xgb=None
+):
     if entidad not in df_historico["entidad"].astype(str).tolist():
         return b""
 
@@ -52,52 +144,37 @@ def construir_reporte_excel(entidad, df_historico, df_mensual, df_indicadores, m
         historia = historia[["periodo", "calificacion_mes_num", "calificacion_mes_letra", "n_agencias", "agencias"]].copy()
         historia["n_agencias"] = historia["n_agencias"].astype(str)
 
-    # Adaptar el pronóstico según el modelo elegido
-    if "Regresión Logística" in modelo_elegido and df_ml is not None and not df_ml.empty:
-        fila_ml = df_ml[df_ml["entidad"] == entidad]
-        if not fila_ml.empty:
-            pronostico = fila_ml["Proyeccion_Septiembre_2026"].iloc[0]
-            nombre_modelo = "Regresión Logística (ML)"
-        else:
-            pronostico = fila["calificacion_historica_letra"]
-            nombre_modelo = "EWMA (ML no disponible)"
-    else:
-        pronostico = fila["calificacion_historica_letra"]
-        nombre_modelo = "EWMA"
+    _, pronostico, nombre_modelo = _seleccionar_pronostico_entidad(
+        entidad, fila, modelo_elegido, df_ml=df_ml, df_xgb=df_xgb
+    )
 
-    resumen = pd.DataFrame([
-        ["Entidad", entidad],
-        ["Último periodo real", fila["ultimo_periodo"]],
-        ["Calificación histórica (Base)", fila["calificacion_historica_letra"]],
-        [f"Pronóstico activo ({nombre_modelo})", pronostico],
-        ["Semestres analizados", int(fila["n_periodos_considerados"])],
-        ["Primer periodo", fila["primer_periodo"]],
-    ], columns=["Indicador", "Valor"])
+    resumen = pd.DataFrame(
+        [
+            ["Entidad", entidad],
+            ["Último periodo real", fila["ultimo_periodo"]],
+            ["Calificación histórica (Base)", fila["calificacion_historica_letra"]],
+            [f"Pronóstico activo ({nombre_modelo})", pronostico],
+            ["Semestres analizados", int(fila["n_periodos_considerados"])],
+            ["Primer periodo", fila["primer_periodo"]],
+        ],
+        columns=["Indicador", "Valor"],
+    )
 
     hojas = {"Resumen": resumen}
     if not historia.empty:
         hojas["Historial"] = historia
 
     if not df_indicadores.empty:
-        indicadores_entidad = df_indicadores[df_indicadores["entidad"].astype(str).str.upper() == entidad.upper()].copy()
-        if not indicadores_entidad.empty:
-            indicadores_entidad = indicadores_entidad[["periodo", "indicador", "valor"]].reset_index(drop=True)
-            hojas["Indicadores"] = indicadores_entidad
+        ind_entidad = df_indicadores[df_indicadores["entidad"].astype(str).str.upper() == entidad.upper()].copy()
+        if not ind_entidad.empty:
+            hojas["Indicadores"] = ind_entidad[["periodo", "indicador", "valor"]].reset_index(drop=True)
 
-    output = BytesIO()
-    try:
-        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-            for nombre_hoja, df_hoja in hojas.items():
-                df_hoja.to_excel(writer, sheet_name=nombre_hoja[:31], index=False)
-    except ImportError:
-        with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
-            for nombre_hoja, df_hoja in hojas.items():
-                df_hoja.to_excel(writer, sheet_name=nombre_hoja[:31], index=False)
-
-    return output.getvalue()
+    return _exportar_excel(hojas)
 
 
-def construir_reporte_general(df_historico, df_mensual, df_indicadores=None, modelo_elegido="EWMA", df_ml=None):
+def construir_reporte_general(
+    df_historico, df_mensual, df_indicadores=None, modelo_elegido="EWMA", df_ml=None, df_xgb=None
+):
     if df_historico is None or df_historico.empty:
         return b""
 
@@ -106,58 +183,86 @@ def construir_reporte_general(df_historico, df_mensual, df_indicadores=None, mod
         historico["ultima_calificacion_num"] = historico.get("calificacion_historica_num", pd.Series(dtype=float))
     if "ultima_calificacion_letra" not in historico.columns:
         historico["ultima_calificacion_letra"] = historico.get("calificacion_historica_letra", pd.Series(dtype=object))
-    
+
     historico["n_periodos_considerados"] = pd.to_numeric(historico["n_periodos_considerados"], errors="coerce")
     historico["calificacion_historica_num"] = pd.to_numeric(historico["calificacion_historica_num"], errors="coerce")
     historico["proximo_periodo"] = historico["ultimo_periodo"].apply(_prox_periodo)
-    
-    # Adaptar datos y etiquetas según el modelo
-    if "Regresión Logística" in modelo_elegido and df_ml is not None and not df_ml.empty:
-        historico = pd.merge(historico, df_ml[["entidad", "prediccion_num", "Proyeccion_Septiembre_2026"]], on="entidad", how="left")
+
+    if "XGBoost" in modelo_elegido and df_xgb is not None and not df_xgb.empty:
+        historico = pd.merge(
+            historico,
+            df_xgb[["entidad", "prediccion_num", "Proyeccion_Septiembre_2026"]],
+            on="entidad",
+            how="left",
+        )
         historico["calificacion_historica_num"] = historico["prediccion_num"].fillna(historico["calificacion_historica_num"])
         historico["calificacion_historica_letra"] = historico["Proyeccion_Septiembre_2026"].fillna(historico["calificacion_historica_letra"])
-        historico["formula_pronostico"] = "Regresión Logística (ML) entrenada con Lags autorregresivos (t-1)."
+        historico["modelo"] = "XGBoost"
+        etiqueta_num = "Proyección XGBoost (num)"
+        etiqueta_letra = "Proyección XGBoost (letra)"
+    elif "Regresión Logística" in modelo_elegido and df_ml is not None and not df_ml.empty:
+        historico = pd.merge(
+            historico,
+            df_ml[["entidad", "prediccion_num", "Proyeccion_Septiembre_2026"]],
+            on="entidad",
+            how="left",
+        )
+        historico["calificacion_historica_num"] = historico["prediccion_num"].fillna(historico["calificacion_historica_num"])
+        historico["calificacion_historica_letra"] = historico["Proyeccion_Septiembre_2026"].fillna(historico["calificacion_historica_letra"])
+        historico["modelo"] = "Regresión Logística"
         etiqueta_num = "Proyección ML (num)"
         etiqueta_letra = "Proyección ML (letra)"
     else:
-        historico["formula_pronostico"] = "EWMA con alpha=0.5. Promedio del mes suavizado históricamente."
+        historico["modelo"] = "EWMA (alpha=0.5)"
         etiqueta_num = "EWMA histórico (num)"
         etiqueta_letra = "EWMA histórico (letra)"
 
-    resumen = historico[[
-        "entidad", "ultimo_periodo", "proximo_periodo", "calificacion_historica_num", "calificacion_historica_letra",
-        "ultima_calificacion_num", "ultima_calificacion_letra", "n_periodos_considerados", "primer_periodo", "formula_pronostico",
-    ]].copy().sort_values("calificacion_historica_num", ascending=False)
-    
-    resumen = resumen.rename(columns={
-        "entidad": "Entidad", "ultimo_periodo": "Último periodo real", "proximo_periodo": "Próximo periodo estimado",
-        "calificacion_historica_num": etiqueta_num, "calificacion_historica_letra": etiqueta_letra,
-        "ultima_calificacion_num": "Última calificación real (num)", "ultima_calificacion_letra": "Última calificación real (letra)",
-        "n_periodos_considerados": "N° periodos", "primer_periodo": "Primer periodo", "formula_pronostico": "Fórmula de pronóstico",
-    })
+    cols_resumen = [
+        "entidad",
+        "ultimo_periodo",
+        "proximo_periodo",
+        "calificacion_historica_num",
+        "calificacion_historica_letra",
+        "ultima_calificacion_num",
+        "ultima_calificacion_letra",
+        "n_periodos_considerados",
+        "primer_periodo",
+        "modelo",
+    ]
+    resumen = historico[cols_resumen].copy().sort_values("calificacion_historica_num", ascending=False)
+    resumen = resumen.rename(
+        columns={
+            "entidad": "Entidad",
+            "ultimo_periodo": "Último periodo real",
+            "proximo_periodo": "Próximo periodo estimado",
+            "calificacion_historica_num": etiqueta_num,
+            "calificacion_historica_letra": etiqueta_letra,
+            "ultima_calificacion_num": "Última calificación real (num)",
+            "ultima_calificacion_letra": "Última calificación real (letra)",
+            "n_periodos_considerados": "N° periodos",
+            "primer_periodo": "Primer periodo",
+            "modelo": "Modelo",
+        }
+    )
 
     historial_mensual = df_mensual.copy()
     historial_mensual["n_agencias"] = historial_mensual["n_agencias"].astype(str)
-    agencias = historial_mensual[["entidad_norm", "periodo", "agencias", "n_agencias"]].copy()
-    agencias = agencias.rename(columns={"entidad_norm": "Entidad", "periodo": "Periodo", "agencias": "Agencias que calificaron", "n_agencias": "N° agencias"})
+    agencias = historial_mensual[["entidad_norm", "periodo", "agencias", "n_agencias"]].rename(
+        columns={
+            "entidad_norm": "Entidad",
+            "periodo": "Periodo",
+            "agencias": "Agencias que calificaron",
+            "n_agencias": "N° agencias",
+        }
+    )
 
     hojas = {
         "Resumen_Global": resumen,
         "Historial_Mensual_Todos": historial_mensual,
         "Agencias_Que_Rankearon": agencias,
     }
+    return _exportar_excel(hojas)
 
-    output = BytesIO()
-    try:
-        with pd.ExcelWriter(output, engine="openpyxl") as writer:
-            for nombre_hoja, df_hoja in hojas.items():
-                df_hoja.to_excel(writer, sheet_name=nombre_hoja[:31], index=False)
-    except ImportError:
-        with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
-            for nombre_hoja, df_hoja in hojas.items():
-                df_hoja.to_excel(writer, sheet_name=nombre_hoja[:31], index=False)
-
-    return output.getvalue()
 
 
 @st.cache_data
@@ -165,48 +270,52 @@ def cargar_datos():
     historico = pd.read_csv(os.path.join(PATH_PROCESSED, "rating_historico_ewma.csv"))
     mensual = pd.read_csv(os.path.join(PATH_PROCESSED, "rating_mensual_promedio.csv"))
     mensual["periodo"] = mensual["periodo"].str.replace(r"\s*-\s*", " - ", regex=True)
-    
-    # Cargar proyecciones de ML si existen
+
     ruta_ml = os.path.join(PATH_PROCESSED, "proyeccion_ml_septiembre.csv")
-    if os.path.exists(ruta_ml):
-        ml_preds = pd.read_csv(ruta_ml)
-    else:
-        ml_preds = pd.DataFrame()
-        
-    return historico, mensual, ml_preds
+    ml_preds = pd.read_csv(ruta_ml) if os.path.exists(ruta_ml) else pd.DataFrame()
+
+    ruta_xgb = os.path.join(PATH_PROCESSED, "proyeccion_xgb_septiembre.csv")
+    xgb_preds = pd.read_csv(ruta_xgb) if os.path.exists(ruta_xgb) else pd.DataFrame()
+
+    return historico, mensual, ml_preds, xgb_preds
+
+
+@st.cache_data
+def cargar_indicadores():
+    ruta_ind = os.path.join(PATH_PROCESSED, "indicadores_historico.csv")
+    if not os.path.exists(ruta_ind):
+        return pd.DataFrame()
+    return pd.read_csv(ruta_ind)
 
 
 def main():
     try:
-        df_historico, df_mensual, df_ml = cargar_datos()
+        df_historico, df_mensual, df_ml, df_xgb = cargar_datos()
     except FileNotFoundError:
         st.error(
             "No se encontraron los archivos en `data/processed/`. "
-            "Corre primero `promedio_ratings.py` para generarlos."
+            "Ejecuta primero `Promedios_ratings.py` para generarlos."
         )
         st.stop()
 
-    st.title("🏦 Calificación crediticia histórica — SBS Perú")
+    df_indicadores = cargar_indicadores()
+
+    st.title("Calificación crediticia histórica - SBS Perú")
     st.caption(
-        "Sistema inteligente de pronóstico crediticio integrando suavizado exponencial (EWMA) "
-        "y algoritmos de clasificación multiclase (Machine Learning)."
+        "Consulta de calificaciones históricas y proyección mediante suavizado exponencial (EWMA), "
+        "regresión logística y XGBoost."
     )
 
-    # ---------------------------------------------------------------
-    # Selector de Modelo Predictivo (Sidebar)
-    # ---------------------------------------------------------------
-    st.sidebar.header("⚙️ Configuración del Sistema")
-    st.sidebar.markdown("Selecciona el algoritmo para generar las proyecciones:")
-    
+    # Panel lateral: seleccion de modelo
+    st.sidebar.header("Configuración")
     opciones_modelo = ["Suavizado Exponencial (EWMA)"]
     if not df_ml.empty:
         opciones_modelo.append("Regresión Logística (ML)")
-        
-    modelo_elegido = st.sidebar.selectbox("Modelo Activo:", opciones_modelo)
+    if not df_xgb.empty:
+        opciones_modelo.append("XGBoost (ML)")
+    modelo_elegido = st.sidebar.selectbox("Modelo de proyección:", opciones_modelo)
 
-    # ---------------------------------------------------------------
-    # Buscador de entidad
-    # ---------------------------------------------------------------
+    # Buscador principal
     entidades = sorted(df_historico["entidad"].unique())
     entidad_seleccionada = st.selectbox(
         "Busca una entidad:",
@@ -216,68 +325,46 @@ def main():
     )
 
     if entidad_seleccionada is None:
-        st.info("👆 Selecciona una entidad para ver su calificación.")
+        st.info("Selecciona una entidad para ver su calificación.")
         st.stop()
 
     fila = df_historico[df_historico["entidad"] == entidad_seleccionada].iloc[0]
-    
-    # Determinar los valores dinámicos según el modelo elegido
-    if "Regresión Logística" in modelo_elegido and not df_ml.empty:
-        fila_ml = df_ml[df_ml["entidad"] == entidad_seleccionada]
-        if not fila_ml.empty:
-            pred_num_activa = fila_ml["prediccion_num"].iloc[0]
-            pred_letra_activa = fila_ml["Proyeccion_Septiembre_2026"].iloc[0]
-            nombre_modelo = "Regresión Logística"
-        else:
-            pred_num_activa = fila["calificacion_historica_num"]
-            pred_letra_activa = fila["calificacion_historica_letra"]
-            nombre_modelo = "EWMA (ML no disponible)"
-    else:
-        pred_num_activa = fila["calificacion_historica_num"]
-        pred_letra_activa = fila["calificacion_historica_letra"]
-        nombre_modelo = "EWMA"
-
+    pred_num_activa, pred_letra_activa, nombre_modelo = _seleccionar_pronostico_entidad(
+        entidad_seleccionada, fila, modelo_elegido, df_ml=df_ml, df_xgb=df_xgb
+    )
     prox_per = _prox_periodo(fila["ultimo_periodo"])
 
-    # ---------------------------------------------------------------
-    # Tarjetas de resumen y PRONÓSTICO
-    # ---------------------------------------------------------------
-    st.markdown("###  Resultados del Modelo Predictivo")
-
+    # Tarjetas resumen
+    st.markdown("### Resultados de la proyección")
     col1, col2, col3 = st.columns(3)
     col1.metric(
         label=f"Proyección: {prox_per}",
         value=pred_letra_activa,
-        delta=f"Basado en {nombre_modelo}",
+        delta=f"Modelo: {nombre_modelo}",
         delta_color="normal",
-        help="Pronóstico dinámico ajustado según el modelo algorítmico seleccionado en el menú lateral."
+        help="Proyección según el modelo seleccionado en el panel lateral.",
     )
     col2.metric(
-        label="Última Calificación Real",
+        label="Última calificación real",
         value=fila["ultima_calificacion_letra"],
-        help=f"Calificación bruta correspondiente al periodo {fila['ultimo_periodo']}"
+        help=f"Calificación registrada en el periodo {fila['ultimo_periodo']}",
     )
     col3.metric(
-        label="Historial Analizado",
+        label="Historial analizado",
         value=f"{int(fila['n_periodos_considerados'])} semestres",
-        help=f"Desde {fila['primer_periodo']} hasta {fila['ultimo_periodo']}"
+        help=f"Desde {fila['primer_periodo']} hasta {fila['ultimo_periodo']}",
     )
 
     if fila["n_periodos_considerados"] <= 3:
         st.warning(
-            f" Esta entidad solo tiene {int(fila['n_periodos_considerados'])} periodo(s) "
-            "con calificación registrada. Puede tratarse de una entidad que salió del "
-            "mercado (quiebra/fusión) o que ingresó recientemente al sistema supervisado "
-            "por la SBS."
+            f"Esta entidad solo cuenta con {int(fila['n_periodos_considerados'])} periodo(s) "
+            "registrado(s). Puede corresponder a un ingreso reciente o a una salida del mercado."
         )
 
     st.divider()
 
-    # ---------------------------------------------------------------
-    # Gráfico de evolución en el tiempo con PRONÓSTICO DINÁMICO
-    # ---------------------------------------------------------------
-    st.subheader(f"Evolución de calificación — {entidad_seleccionada}")
-
+    # Evolucion historica + punto proyectado
+    st.subheader(f"Evolución de calificación - {entidad_seleccionada}")
     historia_entidad = df_mensual[df_mensual["entidad_norm"] == entidad_seleccionada].copy()
 
     if historia_entidad.empty:
@@ -289,15 +376,19 @@ def main():
         )
         historia_entidad["Tipo"] = "Historial Real"
 
-        fila_pred = pd.DataFrame([{
-            "periodo": prox_per,
-            "calificacion_mes_num": pred_num_activa,
-            "calificacion_mes_letra": pred_letra_activa,
-            "rating_letra_punto": pred_letra_activa,
-            "n_agencias": "-",
-            "agencias": f"Predicción {nombre_modelo}",
-            "Tipo": f"Proyección ({nombre_modelo})"
-        }])
+        fila_pred = pd.DataFrame(
+            [
+                {
+                    "periodo": prox_per,
+                    "calificacion_mes_num": pred_num_activa,
+                    "calificacion_mes_letra": pred_letra_activa,
+                    "rating_letra_punto": pred_letra_activa,
+                    "n_agencias": "-",
+                    "agencias": f"Predicción {nombre_modelo}",
+                    "Tipo": f"Proyección ({nombre_modelo})",
+                }
+            ]
+        )
 
         df_chart = pd.concat([historia_entidad, fila_pred], ignore_index=True)
         df_chart["n_agencias"] = df_chart["n_agencias"].astype(str)
@@ -313,173 +404,183 @@ def main():
                     values=list(range(len(ESCALA_ORDINAL))),
                     labelExpr="[" + ",".join(f"'{v}'" for v in ESCALA_ORDINAL) + "][datum.value]",
                 ),
-            )
+            ),
         )
 
         linea = base.mark_line(color="#5c92d1", strokeWidth=2)
-
-        # Usar color rojo para la proyección independientemente del modelo para mantener la cohesión
         puntos = base.mark_point(size=90, opacity=1, filled=True).encode(
             color=alt.Color(
                 "Tipo:N",
-                scale=alt.Scale(domain=["Historial Real", f"Proyección ({nombre_modelo})"], range=["#5c92d1", "#ff4b4b"]),
-                legend=alt.Legend(title="Leyenda", orient="bottom")
+                scale=alt.Scale(
+                    domain=["Historial Real", f"Proyección ({nombre_modelo})"],
+                    range=["#5c92d1", "#ff4b4b"],
+                ),
+                legend=alt.Legend(title="Leyenda", orient="bottom"),
             ),
-            tooltip=["periodo", "rating_letra_punto", "calificacion_mes_num", "agencias", "Tipo"]
+            tooltip=["periodo", "rating_letra_punto", "calificacion_mes_num", "agencias", "Tipo"],
         )
 
         grafico = alt.layer(linea, puntos).properties(height=500)
-        st.altair_chart(grafico, width='stretch')
+        st.altair_chart(grafico, width="stretch")
 
         with st.expander("Ver tabla completa de periodos"):
             st.dataframe(
-                df_chart[
-                    ["periodo", "calificacion_mes_letra", "Tipo", "n_agencias", "agencias"]
-                ].rename(columns={
-                    "periodo": "Periodo",
-                    "calificacion_mes_letra": "Calificación",
-                    "Tipo": "Origen del Dato",
-                    "n_agencias": "N° agencias",
-                    "agencias": "Agencias Evaluadoras",
-                }),
+                df_chart[["periodo", "calificacion_mes_letra", "Tipo", "n_agencias", "agencias"]].rename(
+                    columns={
+                        "periodo": "Periodo",
+                        "calificacion_mes_letra": "Calificación",
+                        "Tipo": "Origen del Dato",
+                        "n_agencias": "N° agencias",
+                        "agencias": "Agencias Evaluadoras",
+                    }
+                ),
                 width="stretch",
                 hide_index=True,
             )
 
-    st.subheader(f"Contexto Financiero — {entidad_seleccionada}")
-    st.markdown(
-        "Evolución de los principales indicadores financieros (Rentabilidad y Solvencia) "
-        "para respaldar el nivel de riesgo de la entidad."
-    )
-
-    import unicodedata
-    @st.cache_data
-    def cargar_indicadores():
-        ruta_ind = os.path.join("data", "processed", "indicadores_historico.csv")
-        if not os.path.exists(ruta_ind):
-            return pd.DataFrame()
-        return pd.read_csv(ruta_ind)
-
-    df_indicadores = cargar_indicadores()
-
-    # Botones Excel Originales
+    slug_entidad = re.sub(r"[^a-z0-9]+", "-", entidad_seleccionada.lower()).strip("-") or "entidad"
     st.download_button(
-        label=" Descargar reporte en Excel",
-        data=construir_reporte_excel(entidad_seleccionada, df_historico, df_mensual, df_indicadores, modelo_elegido, df_ml),
-        file_name=f"reporte_{re.sub(r'[^a-z0-9]+', '-', entidad_seleccionada.lower()).strip('-') or 'entidad'}.xlsx",
+        label="Descargar reporte de la entidad en Excel",
+        data=construir_reporte_excel(
+            entidad_seleccionada,
+            df_historico,
+            df_mensual,
+            df_indicadores,
+            modelo_elegido,
+            df_ml=df_ml,
+            df_xgb=df_xgb,
+        ),
+        file_name=f"reporte_{slug_entidad}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
+    st.divider()
+
+    # Indicadores financieros
+    st.subheader(f"Contexto financiero - {entidad_seleccionada}")
+    st.markdown("Indicadores de rentabilidad (ROE) y solvencia (Capital Global) reportados a la SBS.")
+
     if df_indicadores.empty:
         st.info(
-            " Ejecuta el script `parser_indicadores_final.py` (modo histórico) para generar "
-            "`indicadores_historico.csv` y poder visualizar el contexto financiero aquí."
+            "Ejecuta `parser_indicadores_final.py` para generar `indicadores_historico.csv` "
+            "y mostrar los indicadores financieros."
         )
     else:
-        def limpiar_para_cruce(texto):
-            if pd.isna(texto): return ""
-            t = ''.join(c for c in unicodedata.normalize('NFD', str(texto).upper()) if unicodedata.category(c) != 'Mn')
-            for palabra in ["BANCO DE ", "BANCO ", "BCO. ", "BCO ", "PERU"]:
-                t = t.replace(palabra, "")
-            return t.strip()
-
-        entidad_query = limpiar_para_cruce(entidad_seleccionada)
+        entidad_query = _limpiar_texto_cruce(entidad_seleccionada)
         mascara_entidad = df_indicadores["entidad"].apply(
-            lambda x: entidad_query in limpiar_para_cruce(x) or limpiar_para_cruce(x) in entidad_query if limpiar_para_cruce(x) else False
+            lambda x: (
+                entidad_query in _limpiar_texto_cruce(x) or _limpiar_texto_cruce(x) in entidad_query
+                if _limpiar_texto_cruce(x)
+                else False
+            )
         )
         ind_entidad = df_indicadores[mascara_entidad].copy()
 
         if ind_entidad.empty:
-            st.info(
-                f" El diagnóstico financiero detallado se encuentra actualmente habilitado solo para "
-                f"el módulo de Banca Múltiple. Los datos de **{entidad_seleccionada}** se integrarán en la siguiente fase."
-            )
+            st.info(f"No hay indicadores financieros cargados para **{entidad_seleccionada}** (disponible para Banca Múltiple).")
         else:
-            palabras_clave = ["ROE", "RENTABILIDAD PATRIMONIAL", "CAPITAL GLOBAL", "UTILIDAD NETA ANUALIZADA / PATRIMONIO PROMEDIO"]
+            palabras_clave = [
+                "ROE",
+                "RENTABILIDAD PATRIMONIAL",
+                "CAPITAL GLOBAL",
+                "UTILIDAD NETA ANUALIZADA / PATRIMONIO PROMEDIO",
+            ]
             mascara_ind = ind_entidad["indicador"].str.upper().str.contains("|".join(palabras_clave))
             df_plot = ind_entidad[mascara_ind].copy()
 
             if df_plot.empty:
-                st.write("No se encontraron los ratios específicos en los datos de esta entidad.")
+                st.write("No se encontraron los ratios de ROE o Capital Global para esta entidad.")
             else:
-                def unificar_nombre(nombre):
-                    n = str(nombre).upper()
-                    if "ROE" in n or "RENTABILIDAD PATRIMONIAL" in n or "UTILIDAD NETA ANUALIZADA / PATRIMONIO PROMEDIO" in n:
-                        return "ROE (%)"
-                    if "CAPITAL GLOBAL" in n:
-                        return "Ratio de Capital Global (%)"
-                    return n
-
-                df_plot["indicador_agrupado"] = df_plot["indicador"].apply(unificar_nombre)
-
-                def crear_grafico_limpio(df_datos, titulo, color_linea, color_punto):
-                    periodos_ordenados = sorted(list(df_datos["periodo"].unique()))
-                    grafico = (
-                        alt.Chart(df_datos)
-                        .mark_line(
-                            point=alt.OverlayMarkDef(color=color_punto, size=70, filled=True, opacity=1),
-                            strokeWidth=2.5,
-                            color=color_linea
-                        )
-                        .encode(
-                            x=alt.X("periodo:N", title="Periodo", sort=periodos_ordenados, axis=alt.Axis(labelAngle=-45)),
-                            y=alt.Y("valor:Q", title="Porcentaje (%)", scale=alt.Scale(zero=False)),
-                            tooltip=["periodo", "indicador_agrupado", "valor"]
-                        )
-                        .properties(height=280, title=titulo)
-                    )
-                    return grafico
+                df_plot["indicador_agrupado"] = df_plot["indicador"].apply(_unificar_indicador)
 
                 df_solvencia = df_plot[df_plot["indicador_agrupado"] == "Ratio de Capital Global (%)"]
                 if not df_solvencia.empty:
-                    grafico_solvencia = crear_grafico_limpio(df_solvencia, "Evolución de Solvencia (Ratio de Capital Global)", "#3b82f6", "#93c5fd")
-                    st.altair_chart(grafico_solvencia, width='stretch')
+                    st.altair_chart(
+                        _grafico_indicador(df_solvencia, "Solvencia (Ratio de Capital Global)", "#3b82f6", "#93c5fd"),
+                        width="stretch",
+                    )
                 else:
-                    st.write("Datos de Solvencia no disponibles.")
+                    st.write("Datos de solvencia no disponibles.")
 
                 st.divider()
 
                 df_roe = df_plot[df_plot["indicador_agrupado"] == "ROE (%)"]
                 if not df_roe.empty:
-                    grafico_roe = crear_grafico_limpio(df_roe, "Evolución de Rentabilidad (ROE)", "#93c5fd", "#dc2626")
-                    st.altair_chart(grafico_roe, width='stretch')
+                    st.altair_chart(
+                        _grafico_indicador(df_roe, "Rentabilidad (ROE)", "#93c5fd", "#dc2626"),
+                        width="stretch",
+                    )
                 else:
-                    st.write("Datos de Rentabilidad no disponibles.")
+                    st.write("Datos de rentabilidad no disponibles.")
 
-    # ---------------------------------------------------------------
-    # Panorama Global del Sistema Financiero
-    # ---------------------------------------------------------------
+    # Resumen global
     st.divider()
-    st.subheader(" Panorama Global del Sistema Financiero")
+    st.subheader("Panorama global del sistema financiero")
 
     st.download_button(
-        label=" Descargar reporte general en Excel",
-        data=construir_reporte_general(df_historico, df_mensual, cargar_indicadores(), modelo_elegido, df_ml),
+        label="Descargar reporte general en Excel",
+        data=construir_reporte_general(
+            df_historico, df_mensual, df_indicadores, modelo_elegido, df_ml=df_ml, df_xgb=df_xgb
+        ),
         file_name="reporte_general_sbs.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
     with st.expander(f"Ver proyecciones de todas las entidades ({nombre_modelo})"):
-        if "Regresión Logística" in modelo_elegido and not df_ml.empty:
-            st.markdown("Esta tabla muestra la proyección utilizando el **Algoritmo de Machine Learning (Regresión Logística)**.")
-            df_global = df_ml[["entidad", "Ultimo_Periodo_Real", "Proyeccion_Septiembre_2026", "prediccion_num"]].copy()
-            df_global = df_global.sort_values(by="prediccion_num", ascending=False)
-            df_global = df_global.rename(columns={
-                "entidad": "Entidad Financiera",
-                "Ultimo_Periodo_Real": "Último Dato Real",
-                "Proyeccion_Septiembre_2026": "Proyección ML (Próx. Periodo)"
-            })
-            st.dataframe(df_global[["Entidad Financiera", "Último Dato Real", "Proyección ML (Próx. Periodo)"]], width="stretch", hide_index=True)
+        if "XGBoost" in modelo_elegido and not df_xgb.empty:
+            st.markdown("Proyecciones generadas con **XGBoost**.")
+            df_global = (
+                df_xgb[["entidad", "Ultimo_Periodo_Real", "Proyeccion_Septiembre_2026", "prediccion_num"]]
+                .sort_values(by="prediccion_num", ascending=False)
+                .rename(
+                    columns={
+                        "entidad": "Entidad Financiera",
+                        "Ultimo_Periodo_Real": "Último Dato Real",
+                        "Proyeccion_Septiembre_2026": "Proyección XGBoost (Próx. Periodo)",
+                    }
+                )
+            )
+            st.dataframe(
+                df_global[["Entidad Financiera", "Último Dato Real", "Proyección XGBoost (Próx. Periodo)"]],
+                width="stretch",
+                hide_index=True,
+            )
+        elif "Regresión Logística" in modelo_elegido and not df_ml.empty:
+            st.markdown("Proyecciones generadas con **Regresión Logística**.")
+            df_global = (
+                df_ml[["entidad", "Ultimo_Periodo_Real", "Proyeccion_Septiembre_2026", "prediccion_num"]]
+                .sort_values(by="prediccion_num", ascending=False)
+                .rename(
+                    columns={
+                        "entidad": "Entidad Financiera",
+                        "Ultimo_Periodo_Real": "Último Dato Real",
+                        "Proyeccion_Septiembre_2026": "Proyección ML (Próx. Periodo)",
+                    }
+                )
+            )
+            st.dataframe(
+                df_global[["Entidad Financiera", "Último Dato Real", "Proyección ML (Próx. Periodo)"]],
+                width="stretch",
+                hide_index=True,
+            )
         else:
-            st.markdown("Esta tabla muestra la proyección utilizando el **Suavizado Exponencial (EWMA)**.")
-            df_global = df_historico[["entidad", "ultimo_periodo", "calificacion_historica_letra", "calificacion_historica_num"]].copy()
-            df_global = df_global.sort_values(by="calificacion_historica_num", ascending=False)
-            df_global = df_global.rename(columns={
-                "entidad": "Entidad Financiera",
-                "ultimo_periodo": "Último Dato Real",
-                "calificacion_historica_letra": "Proyección EWMA (Próx. Periodo)"
-            })
-            st.dataframe(df_global[["Entidad Financiera", "Último Dato Real", "Proyección EWMA (Próx. Periodo)"]], width="stretch", hide_index=True)
+            st.markdown("Proyecciones generadas con **Suavizado Exponencial (EWMA)**.")
+            df_global = (
+                df_historico[["entidad", "ultimo_periodo", "calificacion_historica_letra", "calificacion_historica_num"]]
+                .sort_values(by="calificacion_historica_num", ascending=False)
+                .rename(
+                    columns={
+                        "entidad": "Entidad Financiera",
+                        "ultimo_periodo": "Último Dato Real",
+                        "calificacion_historica_letra": "Proyección EWMA (Próx. Periodo)",
+                    }
+                )
+            )
+            st.dataframe(
+                df_global[["Entidad Financiera", "Último Dato Real", "Proyección EWMA (Próx. Periodo)"]],
+                width="stretch",
+                hide_index=True,
+            )
 
 
 if __name__ == "__main__":

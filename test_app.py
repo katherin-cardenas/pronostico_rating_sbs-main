@@ -3,7 +3,7 @@ import pandas as pd
 from app import construir_reporte_excel, construir_reporte_general
 
 
-def test_construir_reporte_excel_generates_workbook():
+def test_construir_reporte_excel():
     df_historico = pd.DataFrame([
         {
             "entidad": "Banco de Crédito",
@@ -33,14 +33,14 @@ def test_construir_reporte_excel_generates_workbook():
         }
     ])
 
-    report = construir_reporte_excel("Banco de Crédito", df_historico, df_mensual, df_indicadores)
+    reporte = construir_reporte_excel("Banco de Crédito", df_historico, df_mensual, df_indicadores)
 
-    assert isinstance(report, bytes)
-    assert len(report) > 0
-    assert report.startswith(b"PK")
+    assert isinstance(reporte, bytes)
+    assert len(reporte) > 0
+    assert reporte.startswith(b"PK")
 
 
-def test_construir_reporte_general_generates_workbook():
+def test_construir_reporte_general():
     df_historico = pd.DataFrame([
         {
             "entidad": "Banco de Crédito",
@@ -86,8 +86,8 @@ def test_construir_reporte_general_generates_workbook():
         }
     ])
 
-    report = construir_reporte_general(df_historico, df_mensual, df_indicadores)
+    reporte = construir_reporte_general(df_historico, df_mensual, df_indicadores)
 
-    assert isinstance(report, bytes)
-    assert len(report) > 0
-    assert report.startswith(b"PK")
+    assert isinstance(reporte, bytes)
+    assert len(reporte) > 0
+    assert reporte.startswith(b"PK")

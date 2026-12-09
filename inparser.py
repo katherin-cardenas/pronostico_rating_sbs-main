@@ -1,7 +1,13 @@
+"""
+Parser de prueba para un archivo individual de indicadores financieros
+de la SBS (reporte 2401). Genera data/processed/indicadores_long_prueba.csv.
+"""
+
 from __future__ import annotations
 
-import re
 import logging
+import re
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -9,7 +15,7 @@ import pandas as pd
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("sbs_indicadores_parser")
 
-FILA_BUSQUEDA_MAX = 15  # cuántas filas iniciales revisar buscando fecha/entidades
+FILA_BUSQUEDA_MAX = 15
 
 
 def _es_encabezado_seccion(texto: str) -> bool:
@@ -21,23 +27,17 @@ def _es_encabezado_seccion(texto: str) -> bool:
 def _detectar_periodo(df: pd.DataFrame) -> str | None:
     for i in range(min(FILA_BUSQUEDA_MAX, len(df))):
         celda = df.iloc[i, 0]
-        if isinstance(celda, pd.Timestamp) or (
-            hasattr(celda, "year") and hasattr(celda, "month")
-        ):
+        if isinstance(celda, pd.Timestamp) or (hasattr(celda, "year") and hasattr(celda, "month")):
             return pd.Timestamp(celda).strftime("%Y-%m")
         if isinstance(celda, str):
             m = re.search(r"(\d{4}-\d{2}-\d{2})", celda)
             if m:
                 return pd.Timestamp(m.group(1)).strftime("%Y-%m")
-    log.warning(
-        "No se pudo detectar la fecha de corte en las primeras filas; periodo=None"
-    )
+    log.warning("No se detectó la fecha de corte en las primeras filas; periodo=None")
     return None
 
 
 def _detectar_fila_entidades(df: pd.DataFrame) -> int:
-    """La fila de entidades es la que tiene más celdas de texto no vacías
-    (excluyendo la columna 0) dentro de las primeras filas del archivo."""
     mejor_fila, mejor_conteo = None, -1
     for i in range(min(FILA_BUSQUEDA_MAX, len(df))):
         fila = df.iloc[i, 1:]
@@ -45,12 +45,8 @@ def _detectar_fila_entidades(df: pd.DataFrame) -> int:
         if conteo > mejor_conteo:
             mejor_fila, mejor_conteo = i, conteo
     if mejor_fila is None or mejor_conteo < 1:
-        raise ValueError(
-            "No se pudo detectar la fila de nombres de entidad en el archivo."
-        )
-    log.info(
-        f"Fila de entidades detectada: {mejor_fila} ({mejor_conteo} entidades/columnas con texto)"
-    )
+        raise ValueError("No se pudo detectar la fila de nombres de entidad en el archivo.")
+    log.info("Fila de entidades detectada: %d (%d columnas con texto)", mejor_fila, mejor_conteo)
     return mejor_fila
 
 
@@ -62,28 +58,20 @@ def parsear_archivo_indicadores(ruta: Path) -> pd.DataFrame:
     periodo = _detectar_periodo(df)
     fila_entidades = _detectar_fila_entidades(df)
 
-    # Clasificar cada columna >0 como "etiqueta" (repite el indicador, como la
-    # columna 0) o "entidad" (tiene un nombre de banco en fila_entidades).
-    # Una columna es de etiqueta si en fila_entidades está vacía.
+    # Columnas vacias en fila_entidades actuan como etiquetas de indicador; el resto son entidades
     columnas_etiqueta = [0]
-    columna_entidad_de = {}  # columna de datos -> columna de etiqueta que la rige
+    columna_entidad_de = {}
     etiqueta_actual = 0
     for c in range(1, ncols):
         valor_entidad = df.iloc[fila_entidades, c]
-        if (
-            pd.isna(valor_entidad)
-            or not isinstance(valor_entidad, str)
-            or valor_entidad.strip() == ""
-        ):
+        if pd.isna(valor_entidad) or not isinstance(valor_entidad, str) or valor_entidad.strip() == "":
             columnas_etiqueta.append(c)
             etiqueta_actual = c
         else:
             columna_entidad_de[c] = etiqueta_actual
 
     entidades = {c: df.iloc[fila_entidades, c] for c in columna_entidad_de}
-    log.info(
-        f"Columnas de etiqueta: {columnas_etiqueta} | Columnas de entidad: {list(columna_entidad_de)}"
-    )
+    log.info("Columnas etiqueta: %s | Columnas entidad: %s", columnas_etiqueta, list(columna_entidad_de))
 
     registros = []
     seccion_actual = {c: None for c in columnas_etiqueta}
@@ -97,8 +85,6 @@ def parsear_archivo_indicadores(ruta: Path) -> pd.DataFrame:
                 seccion_actual[col_lbl] = etiqueta.strip()
                 continue
 
-            # Es una fila de indicador para este bloque. Recorre las columnas
-            # de entidad que pertenecen a este bloque de etiqueta.
             for col_dato, col_lbl_de in columna_entidad_de.items():
                 if col_lbl_de != col_lbl:
                     continue
@@ -107,7 +93,7 @@ def parsear_archivo_indicadores(ruta: Path) -> pd.DataFrame:
                     continue
                 entidad_txt = str(entidad).strip()
                 if entidad_txt.lower().startswith("total"):
-                    continue  # fila de agregado del sistema, no es una entidad clasificable
+                    continue
                 valor = df.iloc[i, col_dato]
                 if pd.isna(valor):
                     continue
@@ -129,8 +115,6 @@ def parsear_archivo_indicadores(ruta: Path) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
-    import sys
-
     ruta = (
         Path(sys.argv[1])
         if len(sys.argv) > 1
@@ -138,14 +122,10 @@ if __name__ == "__main__":
     )
     df_largo = parsear_archivo_indicadores(ruta)
     print(f"Registros extraídos: {len(df_largo)}")
-    print(
-        f"Período detectado: {df_largo['periodo'].iloc[0] if len(df_largo) else 'N/A'}"
-    )
-    print(f"Secciones encontradas: {sorted(df_largo['seccion'].dropna().unique())}")
-    print(
-        f"Entidades encontradas ({df_largo['entidad'].nunique()}): {sorted(df_largo['entidad'].unique())}"
-    )
-    print(f"Indicadores encontrados ({df_largo['indicador'].nunique()}):")
+    print(f"Periodo detectado: {df_largo['periodo'].iloc[0] if len(df_largo) else 'N/A'}")
+    print(f"Secciones: {sorted(df_largo['seccion'].dropna().unique())}")
+    print(f"Entidades ({df_largo['entidad'].nunique()}): {sorted(df_largo['entidad'].unique())}")
+    print(f"Indicadores ({df_largo['indicador'].nunique()}):")
     for ind in sorted(df_largo["indicador"].unique()):
         print(f"  - {ind}")
     print("\nMuestra:")

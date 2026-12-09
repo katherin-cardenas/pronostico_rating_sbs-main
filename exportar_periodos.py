@@ -1,28 +1,16 @@
 """
-FASE 1 (v4) — Descarga vía botón "Exportar" en vez de parsear HTML en vivo
-----------------------------------------------------------------------------
-Más robusto que parsear la tabla AJAX: solo seleccionamos el periodo y
-hacemos clic en "Exportar", capturando el archivo que el navegador
-descarga. Sin necesidad de esperar renders de tabla ni lidiar con
-UpdatePanels.
-
-Guarda cada archivo en data/raw/exportados/{periodo}.xxx (la extensión
-depende de lo que realmente exporte el sitio - .xls, .xlsx o .csv).
-
-NOTA: uso headless=False por defecto acá, porque se observó que el modo
-headless=True puede estar siendo bloqueado/limitado por el sitio de la
-SBS (los 3 periodos que sí funcionaron bien fueron todos con headless=False).
-Si confirmas que headless=True funciona bien para las descargas, cámbialo.
+Descarga el resumen de clasificaciones de riesgo de la SBS mediante el botón
+"Exportar" y guarda cada periodo en data/raw/exportados/.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import time
-import logging
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, Page
+from playwright.sync_api import Page, sync_playwright
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("sbs_exportador")
@@ -40,16 +28,13 @@ def _localizar_select_periodo(page: Page):
         opciones = [o.strip() for o in selects.nth(i).locator("option").all_text_contents()]
         if any(PATRON_PERIODO.match(o) for o in opciones):
             return selects.nth(i)
-    raise RuntimeError("No se encontró el select de Periodo")
+    raise RuntimeError("No se encontró el selector de periodo")
 
 
 def descargar_periodo(page: Page, etiqueta_periodo: str) -> Path | None:
     select_periodo = _localizar_select_periodo(page)
     select_periodo.select_option(label=etiqueta_periodo)
 
-    # Primero hay que consultar (si el botón Exportar solo exporta lo que
-    # ya está en pantalla). Si tu sitio exporta directo sin consultar antes,
-    # borra estas 2 líneas.
     page.get_by_role("button", name="Consultar").click()
     page.wait_for_load_state("networkidle", timeout=20000)
 
@@ -57,8 +42,7 @@ def descargar_periodo(page: Page, etiqueta_periodo: str) -> Path | None:
         page.get_by_role("button", name="Exportar").click()
     download = download_info.value
 
-    nombre_sugerido = download.suggested_filename
-    extension = Path(nombre_sugerido).suffix or ".xls"
+    extension = Path(download.suggested_filename).suffix or ".xls"
     destino = DESCARGAS_DIR / f"{etiqueta_periodo.replace(' ', '_')}{extension}"
     download.save_as(destino)
     return destino
@@ -72,17 +56,15 @@ def descargar_todos(etiquetas_periodo: list[str], headless: bool = False) -> dic
 
         page = browser.new_page()
         page.goto(URL_RESUMEN, timeout=30000)
-        page.wait_for_function(
-            "document.querySelectorAll('select').length > 0", timeout=30000
-        )
+        page.wait_for_function("document.querySelectorAll('select').length > 0", timeout=30000)
         select_periodo = _localizar_select_periodo(page)
         disponibles = [o.strip() for o in select_periodo.locator("option").all_text_contents()]
-        log.info("Períodos disponibles: %s", disponibles)
+        log.info("Periodos disponibles: %s", disponibles)
         page.close()
 
         for etiqueta in etiquetas_periodo:
             if etiqueta not in disponibles:
-                log.warning("Período '%s' no está en el dropdown, se omite", etiqueta)
+                log.warning("Periodo '%s' no está en el dropdown, se omite", etiqueta)
                 continue
 
             for intento in range(1, 4):
@@ -90,23 +72,21 @@ def descargar_todos(etiquetas_periodo: list[str], headless: bool = False) -> dic
                     log.info("Descargando %s (intento %d/3)...", etiqueta, intento)
                     page = browser.new_page()
                     page.goto(URL_RESUMEN, timeout=30000)
-                    page.wait_for_function(
-                        "document.querySelectorAll('select').length > 0", timeout=30000
-                    )
+                    page.wait_for_function("document.querySelectorAll('select').length > 0", timeout=30000)
                     ruta = descargar_periodo(page, etiqueta)
-                    log.info("  -> Guardado en %s", ruta)
+                    log.info("Guardado en %s", ruta)
                     resultados[etiqueta] = ruta
                     page.close()
                     break
                 except Exception as e:
-                    log.warning("⚠️ Falló intento %d/3 para %s: %s", intento, etiqueta, e)
+                    log.warning("Falló intento %d/3 para %s: %s", intento, etiqueta, e)
                     try:
                         page.close()
                     except Exception:
                         pass
                     time.sleep(3.0)
             else:
-                log.error("❌ No se pudo descargar %s tras 3 intentos", etiqueta)
+                log.error("No se pudo descargar %s tras 3 intentos", etiqueta)
 
             time.sleep(1.0)
 
@@ -116,7 +96,6 @@ def descargar_todos(etiquetas_periodo: list[str], headless: bool = False) -> dic
 
 
 if __name__ == "__main__":
-    # Ya confirmado que la descarga funciona (.xls). Corremos el histórico completo.
     periodos_objetivo = [
         "2026 - SEPTIEMBRE", "2026 - MARZO", "2025 - SEPTIEMBRE", "2025 - MARZO",
         "2024 - SEPTIEMBRE", "2024 - MARZO", "2023 - SEPTIEMBRE", "2023 - MARZO",

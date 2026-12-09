@@ -1,38 +1,21 @@
 """
-FASE 2 (nueva metodología) — Promedio de calificaciones por entidad
---------------------------------------------------------------------
-Reemplaza el enfoque de red neuronal. En vez de predecir el rating con
-indicadores financieros, se calcula:
+Calcula la calificación mensual promedio por entidad (consolidando agencias)
+y la calificación histórica ponderada con EWMA a partir de data/processed/ratings_long.csv.
 
-  1. "Calificación del mes": el promedio de TODAS las agencias que
-     calificaron a una entidad en un periodo dado (puede ser 1, 2 o 3
-     agencias). Esto da una sola nota consolidada por (entidad, periodo).
-
-  2. "Calificación histórica": un promedio de todas las calificaciones
-     mensuales de una entidad a lo largo del tiempo, pero ponderado con
-     EWMA (Exponentially Weighted Moving Average) para que los periodos
-     más recientes pesen más que los antiguos.
-
-Entrada esperada: el CSV "long" que produce scrap.py
-    (columnas: periodo, tipo_entidad, entidad, clasificadora,
-     rating_letra, rating_ordinal, link_pdf)
-
-Requiere: pip install pandas --break-system-packages
+Salidas:
+    - data/processed/rating_mensual_promedio.csv
+    - data/processed/rating_historico_ewma.csv
 """
 
-import re
 import os
-import pandas as pd
+import re
+
 import numpy as np
+import pandas as pd
 
 PATH_PROCESSED = os.path.join("data", "processed")
 ARCHIVO_ENTRADA = os.path.join(PATH_PROCESSED, "ratings_long.csv")
 
-# ---------------------------------------------------------------
-# Escala ordinal CORRECTA (confirmada contra el sitio real de la SBS,
-# 11 niveles). La escala anterior de 0-12 con "AAA" estaba mal y se
-# descarta.
-# ---------------------------------------------------------------
 ESCALA_ORDINAL = ["D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"]
 RATING_A_NUM = {cat: i for i, cat in enumerate(ESCALA_ORDINAL)}
 NUM_A_RATING = {i: cat for cat, i in RATING_A_NUM.items()}
@@ -43,49 +26,24 @@ MESES_ORDEN = {
     "NOVIEMBRE": 10, "DICIEMBRE": 11,
 }
 
-# ---------------------------------------------------------------
-# FIX: normalización de nombres de entidad a través del tiempo.
-# Algunas entidades cambiaron de nombre (ej. BBVA Continental -> BBVA
-# Perú) o quebraron/fueron absorbidas. Sin esto, el histórico de una
-# misma entidad quedaría partido en dos "entidades" distintas.
-#
-# IMPORTANTE: esta lista hay que completarla revisando el listado real
-# de nombres de entidad que aparece en 'ratings_long.csv' una vez
-# corras el scraper contra todos los periodos. Corre primero:
-#   df = pd.read_csv("data/processed/ratings_long.csv")
-#   print(sorted(df["entidad"].unique()))
-# y busca variantes del mismo banco a través de los años.
-# ---------------------------------------------------------------
 ALIAS_ENTIDAD = {
-    # Cambio real de tipo de entidad confirmado (Credinka pasó de Caja Rural
-    # a Financiera ~2015, misma institución):
     "CRAC CREDINKA": "CREDINKA",
     "FINANC. CREDINKA": "CREDINKA",
-    # Agregar aquí más casos de cambio de nombre / fusión que encuentren.
 }
 
-# Sufijos que indican que la fila NO es la calificación de la entidad en
-# sí, sino de un INSTRUMENTO específico que emitió (ej. bonos de
-# titulización / Asset-Backed Securities). Se excluyen del promedio de
-# la entidad porque mezclan cosas distintas: el riesgo de un bono que
-# venció en 2017 no es el "historial de rating" de la aseguradora.
-# Confirmado con: MAPFRE PERU (ABS) y PACIFICO SEGUROS-ABS, que dejan de
-# aparecer en cierto año mientras la entidad "normal" sigue calificándose
-# con normalidad el resto de periodos.
+# Sufijos de instrumentos especificos (ej. bonos ABS) que se excluyen del rating de entidad
 SUFIJOS_EXCLUIR_INSTRUMENTO = ["(ABS)", "-ABS"]
-
-
-def es_instrumento_no_entidad(nombre_entidad):
-    limpio = clean_str(nombre_entidad)
-    return any(sufijo in limpio for sufijo in SUFIJOS_EXCLUIR_INSTRUMENTO)
 
 
 def clean_str(s):
     if pd.isna(s):
         return ""
-    s = str(s).upper().strip()
-    s = re.sub(r"\s+", " ", s)
-    return s
+    return re.sub(r"\s+", " ", str(s).upper().strip())
+
+
+def es_instrumento_no_entidad(nombre_entidad):
+    limpio = clean_str(nombre_entidad)
+    return any(sufijo in limpio for sufijo in SUFIJOS_EXCLUIR_INSTRUMENTO)
 
 
 def normalizar_entidad(nombre):
@@ -94,45 +52,35 @@ def normalizar_entidad(nombre):
 
 
 def orden_periodo(periodo):
-    """Convierte '2012 - MARZO' en una clave numérica ordenable: (año, mes)."""
     p = clean_str(periodo)
     m = re.match(r"(\d{4})\s*-\s*([A-ZÁÉÍÓÚ]+)", p)
     if not m:
         return (0, 0)
     anio, mes_nombre = m.groups()
-    mes_num = MESES_ORDEN.get(mes_nombre, 0)
-    return (int(anio), mes_num)
+    return (int(anio), MESES_ORDEN.get(mes_nombre, 0))
 
 
 def main(alpha_ewma: float = 0.5):
-    print(f"--> Cargando {ARCHIVO_ENTRADA}...")
+    print(f"Cargando {ARCHIVO_ENTRADA}...")
     df = pd.read_csv(ARCHIVO_ENTRADA)
 
     if "rating_ordinal" not in df.columns:
-        raise SystemExit(
-            "El archivo no tiene columna 'rating_ordinal'. "
-            "¿Seguro que es la salida de scrap.py (ratings_long.csv)?"
-        )
+        raise SystemExit("El archivo de entrada no contiene la columna 'rating_ordinal'.")
 
     df = df.dropna(subset=["rating_ordinal"]).copy()
 
-    # Excluye filas que son calificaciones de INSTRUMENTOS (bonos ABS),
-    # no de la entidad como tal.
     antes = len(df)
     df = df[~df["entidad"].apply(es_instrumento_no_entidad)].copy()
     if antes != len(df):
-        print(f"--> Excluidas {antes - len(df)} filas de calificaciones de instrumentos (ABS), no de entidades")
+        print(f"Excluidas {antes - len(df)} filas de instrumentos (ABS)")
 
     df["entidad_norm"] = df["entidad"].apply(normalizar_entidad)
     df["orden"] = df["periodo"].apply(orden_periodo)
 
-    print(f"--> Registros con rating válido: {len(df)}")
-    print(f"--> Entidades únicas (tras normalizar nombres): {df['entidad_norm'].nunique()}")
+    print(f"Registros con rating válido: {len(df)}")
+    print(f"Entidades únicas: {df['entidad_norm'].nunique()}")
 
-    # -------------------------------------------------------------
-    # PASO 1: Calificación del mes = promedio de todas las agencias
-    # que calificaron a esa entidad en ese periodo.
-    # -------------------------------------------------------------
+    # Promedio mensual por entidad consolidando agencias
     rating_mensual = (
         df.groupby(["entidad_norm", "periodo", "orden"])
         .agg(
@@ -152,15 +100,9 @@ def main(alpha_ewma: float = 0.5):
 
     out_mensual = os.path.join(PATH_PROCESSED, "rating_mensual_promedio.csv")
     rating_mensual.drop(columns=["orden"]).to_csv(out_mensual, index=False, encoding="utf-8-sig")
-    print(f"--> Guardado: {out_mensual} ({len(rating_mensual)} filas)")
+    print(f"Guardado: {out_mensual} ({len(rating_mensual)} filas)")
 
-    # -------------------------------------------------------------
-    # PASO 2: Calificación histórica ponderada por recencia (EWMA).
-    # alpha alto (cerca de 1) = casi todo el peso al último periodo.
-    # alpha bajo (cerca de 0) = promedio casi uniforme entre todos los
-    # periodos. alpha=0.5 es un punto medio razonable para empezar;
-    # ajústalo y compáralo si el profesor pide justificar el valor.
-    # -------------------------------------------------------------
+    # Calificacion historica ponderada con EWMA
     filas_historico = []
     for entidad, grupo in rating_mensual.groupby("entidad_norm"):
         grupo = grupo.sort_values("orden")
@@ -190,14 +132,14 @@ def main(alpha_ewma: float = 0.5):
 
     out_historico = os.path.join(PATH_PROCESSED, "rating_historico_ewma.csv")
     rating_historico.to_csv(out_historico, index=False, encoding="utf-8-sig")
-    print(f"--> Guardado: {out_historico} ({len(rating_historico)} entidades)")
+    print(f"Guardado: {out_historico} ({len(rating_historico)} entidades)")
 
-    print(f"\n--> Parámetro usado: alpha_ewma = {alpha_ewma}")
-    print("\nMuestra del ranking histórico (top 10 mejor calificadas):")
+    print(f"\nParámetro alpha_ewma = {alpha_ewma}")
+    print("\nTop 10 entidades mejor calificadas:")
     print(rating_historico.head(10).to_string(index=False))
 
-    print("\n--- Entidades con pocos periodos (posible quiebra/salida reciente o entrada tardía) ---")
     pocas = rating_historico[rating_historico["n_periodos_considerados"] <= 3]
+    print("\nEntidades con 3 o menos periodos registrados:")
     print(pocas[["entidad", "n_periodos_considerados", "primer_periodo", "ultimo_periodo"]].to_string(index=False))
 
 
