@@ -1,17 +1,7 @@
-"""
-App de Streamlit para consultar y proyectar calificaciones crediticias (SBS).
-Usa los CSV generados en data/processed/:
-    - rating_historico_ewma.csv
-    - rating_mensual_promedio.csv
-    - proyeccion_ml_septiembre.csv
-    - proyeccion_xgb_septiembre.csv
-
-Ejecucion:
-    streamlit run app.py
-"""
 
 import os
 import re
+import sys
 import unicodedata
 from io import BytesIO
 
@@ -20,6 +10,31 @@ import pandas as pd
 import streamlit as st
 
 PATH_PROCESSED = os.path.join("data", "processed")
+PATH_RESULTADOS = "resultados"
+
+# funciones del pipeline nuevo (carpeta ml/) para cruzar nombres de entidades
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ml"))
+try:
+    from sbs_comun import clave_entidad
+except ImportError:
+    clave_entidad = None
+
+# nombres para mostrar de los indicadores del pipeline nuevo
+NOMBRE_INDICADOR = {
+    "rcg": "Ratio de Capital Global (%)",
+    "morosidad": "Morosidad (%)",
+    "cartera_alto_riesgo": "Cartera de alto riesgo (%)",
+    "refinanciados": "Refinanciados / Créditos (%)",
+    "cobertura_provisiones": "Cobertura de provisiones (%)",
+    "roe": "ROE (%)",
+    "roa": "ROA (%)",
+    "eficiencia": "Gastos de operación / Margen (%)",
+    "liquidez_mn": "Liquidez MN (%)",
+    "liquidez_me": "Liquidez ME (%)",
+    "endeudamiento": "Pasivo / Capital y reservas (veces)",
+}
+MODELO_CATEGORIA = "LightGBM"         # mejor macro-F1 en la tarea de categoría
+MODELO_BAJA = "Random Forest"         # mejor PR-AUC para detectar bajas
 
 ESCALA_ORDINAL = ["D", "D+", "C-", "C", "C+", "B-", "B", "B+", "A-", "A", "A+"]
 NUM_A_RATING = {i: cat for i, cat in enumerate(ESCALA_ORDINAL)}
@@ -281,6 +296,35 @@ def cargar_datos():
 
 
 @st.cache_data
+def cargar_pipeline_ml():
+    # salidas de ml/04_entrenar_comparar.py y ml/02_procesar_indicadores.py
+    def leer(ruta):
+        return pd.read_csv(ruta) if os.path.exists(ruta) else pd.DataFrame()
+
+    proy = leer(os.path.join(PATH_RESULTADOS, "proyeccion_siguiente_semestre.csv"))
+    if not proy.empty and "clave" not in proy.columns:
+        # archivo generado con una versión anterior del paso 4
+        proy["clave"] = proy["entidad"].map(_clave)
+    met_cat = leer(os.path.join(PATH_RESULTADOS, "metricas_categoria.csv"))
+    met_cam = leer(os.path.join(PATH_RESULTADOS, "metricas_cambio.csv"))
+    panel = leer(os.path.join(PATH_PROCESSED, "indicadores_panel.csv"))
+    dataset = leer(os.path.join(PATH_PROCESSED, "dataset_modelo.csv"))
+    # tipo de entidad más reciente de cada clave (para elegir sus indicadores)
+    tipos = {}
+    if not dataset.empty:
+        tipos = dataset.sort_values("t").groupby("clave")["tipo"].last().to_dict()
+    return proy, met_cat, met_cam, panel, tipos
+
+
+def _modelos_en_proyeccion(proy):
+    return [c.split("__", 1)[1] for c in proy.columns if c.startswith("categoria__")]
+
+
+def _clave(entidad):
+    return clave_entidad(entidad) if clave_entidad else str(entidad).lower()
+
+
+@st.cache_data
 def cargar_indicadores():
     ruta_ind = os.path.join(PATH_PROCESSED, "indicadores_historico.csv")
     if not os.path.exists(ruta_ind):
@@ -299,11 +343,12 @@ def main():
         st.stop()
 
     df_indicadores = cargar_indicadores()
+    df_proy, df_met_cat, df_met_cam, df_panel, tipos_ent = cargar_pipeline_ml()
 
     st.title("Calificación crediticia histórica - SBS Perú")
     st.caption(
-        "Consulta de calificaciones históricas y proyección mediante suavizado exponencial (EWMA), "
-        "regresión logística y XGBoost."
+        "Consulta de calificaciones históricas de bancos, financieras, cajas municipales y cajas rurales, "
+        "con proyección por suavizado exponencial (EWMA) y seis modelos de machine learning."
     )
 
     # Panel lateral: seleccion de modelo
@@ -456,11 +501,112 @@ def main():
 
     st.divider()
 
+    # Predicción con los modelos de ML del pipeline nuevo
+    clave_sel = _clave(entidad_seleccionada)
+    st.subheader(f"Predicción con modelos de ML - {entidad_seleccionada}")
+    fila_ml = df_proy[df_proy["clave"] == clave_sel] if not df_proy.empty else pd.DataFrame()
+
+    if df_proy.empty:
+        st.info("Corre `python ml/04_entrenar_comparar.py` para generar las predicciones de los modelos de ML.")
+    elif fila_ml.empty:
+        st.info(
+            "Esta entidad no tiene clasificación en el último semestre, así que los modelos no generan "
+            "una predicción para ella."
+        )
+    else:
+        f_ml = fila_ml.iloc[0]
+        modelos_ml = _modelos_en_proyeccion(df_proy)
+        prox_ml = _prox_periodo(f_ml["periodo"])
+        votos = pd.Series([f_ml[f"cambio__{m}"] for m in modelos_ml]).value_counts()
+
+        c1, c2, c3 = st.columns(3)
+        c1.metric(
+            "Categoría proyectada",
+            f_ml.get(f"categoria__{MODELO_CATEGORIA}", "-"),
+            help=f"Grupo de riesgo (A, B, C o D) para {prox_ml} según {MODELO_CATEGORIA}, el mejor modelo en esta tarea.",
+        )
+        c1.caption(f"Actual: {f_ml['categoria_actual']} · {prox_ml}")
+        c2.metric(
+            "Cambio esperado",
+            votos.index[0],
+            help="Lo que predice la mayoría de los modelos: baja, estable o sube.",
+        )
+        c2.caption(f"{votos.iloc[0]} de {len(modelos_ml)} modelos coinciden")
+        col_baja = f"prob_baja__{MODELO_BAJA}"
+        if col_baja in df_proy.columns:
+            puesto = int(df_proy[col_baja].rank(ascending=False, method="min")[fila_ml.index[0]])
+            c3.metric(
+                "Riesgo de baja",
+                f"{f_ml[col_baja]:.2f}",
+                help=(
+                    f"Puntaje de {MODELO_BAJA} (el mejor para detectar bajas). Sirve para ordenar entidades: "
+                    "como se entrenó con pesos de clase, no es una probabilidad calibrada."
+                ),
+            )
+            c3.caption(f"Puesto {puesto} de {len(df_proy)} entidades")
+
+        tabla_ml = pd.DataFrame(
+            {
+                "Modelo": modelos_ml,
+                "Categoría proyectada": [f_ml[f"categoria__{m}"] for m in modelos_ml],
+                "Cambio proyectado": [f_ml[f"cambio__{m}"] for m in modelos_ml],
+                "Puntaje de baja": [f_ml[f"prob_baja__{m}"] for m in modelos_ml],
+            }
+        )
+        with st.expander("Ver la predicción de cada modelo"):
+            st.dataframe(tabla_ml, width="stretch", hide_index=True)
+            st.caption(
+                f"Modelos entrenados con datos hasta {f_ml['periodo']} usando el grupo de variables compacto "
+                "(historia del rating + indicadores financieros clave)."
+            )
+
+    st.divider()
+
     # Indicadores financieros
     st.subheader(f"Contexto financiero - {entidad_seleccionada}")
-    st.markdown("Indicadores de rentabilidad (ROE) y solvencia (Capital Global) reportados a la SBS.")
 
-    if df_indicadores.empty:
+    ind_ent = pd.DataFrame()
+    if not df_panel.empty:
+        tipo_sel = tipos_ent.get(clave_sel)
+        ind_ent = df_panel[(df_panel["clave"] == clave_sel) & (df_panel["tipo"] == tipo_sel)]
+
+    if not ind_ent.empty:
+        st.markdown(f"Indicadores mensuales reportados a la SBS ({tipo_sel}). Fuente: boletines de indicadores financieros.")
+        disponibles = [i for i in NOMBRE_INDICADOR if i in set(ind_ent["indicador"])]
+        por_defecto = [i for i in ["rcg", "morosidad", "roe"] if i in disponibles]
+        elegidos = st.multiselect(
+            "Indicadores a graficar:",
+            options=disponibles,
+            default=por_defecto,
+            format_func=lambda i: NOMBRE_INDICADOR[i],
+        )
+        # mediana de su tipo de entidad para comparar con sus pares
+        pares = (
+            df_panel[(df_panel["tipo"] == tipo_sel) & (df_panel["indicador"].isin(elegidos))]
+            .groupby(["fecha", "indicador"], as_index=False)["valor"].median()
+        )
+        for ind in elegidos:
+            serie = ind_ent[ind_ent["indicador"] == ind][["fecha", "valor"]].assign(Serie=entidad_seleccionada)
+            med = pares[pares["indicador"] == ind][["fecha", "valor"]].assign(Serie=f"Mediana {tipo_sel}")
+            datos = pd.concat([serie, med], ignore_index=True)
+            grafico_ind = (
+                alt.Chart(datos)
+                .mark_line(strokeWidth=2)
+                .encode(
+                    x=alt.X("fecha:T", title="Mes"),
+                    y=alt.Y("valor:Q", title=NOMBRE_INDICADOR[ind], scale=alt.Scale(zero=False)),
+                    color=alt.Color(
+                        "Serie:N",
+                        scale=alt.Scale(range=["#3b82f6", "#9ca3af"]),
+                        legend=alt.Legend(orient="bottom", title=None),
+                    ),
+                    strokeDash=alt.StrokeDash("Serie:N", scale=alt.Scale(range=[[1, 0], [4, 3]]), legend=None),
+                    tooltip=["fecha:T", "Serie", alt.Tooltip("valor:Q", format=".2f")],
+                )
+                .properties(height=260, title=NOMBRE_INDICADOR[ind])
+            )
+            st.altair_chart(grafico_ind, width="stretch")
+    elif df_indicadores.empty:
         st.info(
             "Ejecuta `parser_indicadores_final.py` para generar `indicadores_historico.csv` "
             "y mostrar los indicadores financieros."
@@ -581,6 +727,62 @@ def main():
                 width="stretch",
                 hide_index=True,
             )
+
+    # Ranking de riesgo de baja con el mejor modelo para esa tarea
+    col_baja = f"prob_baja__{MODELO_BAJA}"
+    if not df_proy.empty and col_baja in df_proy.columns:
+        st.markdown(f"#### Entidades con mayor riesgo de baja ({MODELO_BAJA})")
+        tipos_filtro = st.multiselect(
+            "Tipo de entidad:", sorted(df_proy["tipo"].unique()), default=sorted(df_proy["tipo"].unique())
+        )
+        ranking = (
+            df_proy[df_proy["tipo"].isin(tipos_filtro)]
+            .sort_values(col_baja, ascending=False)
+            .assign(**{"Puntaje de baja": lambda d: d[col_baja].round(3)})
+            .rename(
+                columns={
+                    "entidad": "Entidad",
+                    "tipo": "Tipo",
+                    "categoria_actual": "Categoría actual",
+                    f"cambio__{MODELO_BAJA}": "Cambio proyectado",
+                }
+            )
+        )
+        st.dataframe(
+            ranking[["Entidad", "Tipo", "Categoría actual", "Cambio proyectado", "Puntaje de baja"]].head(15),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Puntaje de baja": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.2f")
+            },
+        )
+        st.caption(
+            "El puntaje sirve para priorizar qué entidades revisar. En la validación 2018-2026 este modelo "
+            "ordenó las bajas unas 4 veces mejor que el azar (PR-AUC 0.29 frente a 0.066)."
+        )
+
+    # Comparación de modelos (validación temporal)
+    if not df_met_cat.empty or not df_met_cam.empty:
+        with st.expander("Ver comparación de modelos (validación 2018-2026)"):
+            st.markdown(
+                "Validación con ventana expansiva: cada semestre desde 2018 se predice entrenando solo con "
+                "semestres anteriores. Grupos de variables: **rating** (solo historia de la nota), "
+                "**indicadores** (solo financieros), **completo** (todo) y **compacto** (rating + indicadores clave)."
+            )
+            cols_m = ["modelo", "variables", "accuracy", "balanced_accuracy", "macro_f1"]
+            tab_cat, tab_cam = st.tabs(["Categoría (A/B/C/D)", "Cambio (baja/estable/sube)"])
+            with tab_cat:
+                if not df_met_cat.empty:
+                    st.dataframe(df_met_cat[cols_m + ["pr_auc_D"]].round(3), width="stretch", hide_index=True)
+                ruta_img = os.path.join(PATH_RESULTADOS, "matrices_confusion_categoria.png")
+                if os.path.exists(ruta_img):
+                    st.image(ruta_img)
+            with tab_cam:
+                if not df_met_cam.empty:
+                    st.dataframe(df_met_cam[cols_m + ["pr_auc_baja"]].round(3), width="stretch", hide_index=True)
+                ruta_img = os.path.join(PATH_RESULTADOS, "matrices_confusion_cambio.png")
+                if os.path.exists(ruta_img):
+                    st.image(ruta_img)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,3 @@
-# Paso 4: entrenamiento y comparación de modelos
-# Modelos: regresión logística, random forest, gradient boosting, xgboost, lightgbm y MLP
-# Línea base: persistencia (se asume que el rating no cambia)
-# Validación con ventana expansiva: se entrena con semestres pasados y se prueba en el siguiente
-# Se prueban 3 grupos de variables: solo rating, solo indicadores y todo junto
-# Uso: python ml/04_entrenar_comparar.py
-#      python ml/04_entrenar_comparar.py --solo-metricas  (no reentrena, solo recalcula métricas)
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +25,7 @@ from sbs_comun import INDICADORES
 
 warnings.filterwarnings("ignore")
 SEMILLA = 42
-INICIO_TEST = 2018            # desde aquí se evalúa
+INICIO_TEST = 2018  # cortamos desde 2018 para tener suficiente historia previa en el train
 PROC = Path("data/processed")
 OUT = Path("resultados")
 
@@ -42,19 +34,26 @@ OBJETIVO = {"categoria": "y_categoria", "cambio": "y_cambio"}
 TIPOS = ["Banco", "Financiera", "CMAC", "CRAC"]
 
 
-### Grupos de variables
 def conjuntos_variables(ds: pd.DataFrame) -> dict[str, list[str]]:
     tipo = [f"tipo_{t}" for t in TIPOS]
     rating = ["nota", "nota_lag1", "nota_lag2", "nota_lag3", "delta_1", "delta_2", "media_3",
               "nota_std", "dispersion_agencias", "n_agencias", "semestres_historia", "cambios_previos"]
     ind = [c for c in ds.columns
            if any(c == i or c.startswith(i + "_") for i in INDICADORES) and ds[c].notna().any()]
-    return {"rating": rating + tipo, "indicadores": ind + tipo, "completo": rating + ind + tipo}
+    
+    # armamos un subset compacto con los ratios mas importantes para evitar overfitting
+    # porque hay muy pocos ejemplos de cambios de rating en la muestra
+    clave = []
+    for i in ["morosidad", "rcg", "roe", "cobertura_provisiones", "eficiencia"]:
+        clave += [i, f"{i}_d6", f"{i}_vs_pares"]
+    clave += ["morosidad_d12", "roe_d12", "cartera_alto_riesgo_d6", "refinanciados_d6", "liquidez_mn_vs_pares"]
+    clave = [c for c in clave if c in ind]
+    return {"rating": rating + tipo, "indicadores": ind + tipo, "completo": rating + ind + tipo,
+            "compacto": rating + clave + tipo}
 
 
-### Modelos
 class Persistencia:
-
+    # baseline naive: asume que la entidad mantiene su misma calificacion el proximo semestre
     def __init__(self, tarea):
         self.tarea = tarea
 
@@ -65,6 +64,7 @@ class Persistencia:
 
 
 def _sobremuestrear(X, y, rng):
+    # oversampling simple para el MLP ya que scikit-learn no trae class_weight en redes neuronales
     clases, conteos = np.unique(y, return_counts=True)
     idx = [np.where(y == c)[0] for c in clases]
     idx = [rng.choice(i, conteos.max(), replace=True) for i in idx]
@@ -73,6 +73,7 @@ def _sobremuestrear(X, y, rng):
 
 
 def construir_modelos() -> dict:
+    # add_indicator=True guarda flags de donde habia NaNs (ej. ratios en ME que algunas cajas no reportan)
     imp = lambda: SimpleImputer(strategy="median", add_indicator=True)
     modelos = {
         "Regresión logística": lambda: make_pipeline(
@@ -113,6 +114,8 @@ def entrenar_predecir(nombre, fabrica, X_tr, y_tr, X_te, clases, rng):
         P = np.zeros((len(X_te), len(clases)))
         P[:, clases.index(presentes[0])] = 1
         return P
+    
+    # re-codificamos las clases presentes en el fold por si en los primeros años falta alguna letra
     cod = {c: i for i, c in enumerate(presentes)}
     y_cod = np.array([cod[c] for c in y_tr])
     modelo = fabrica()
@@ -124,18 +127,19 @@ def entrenar_predecir(nombre, fabrica, X_tr, y_tr, X_te, clases, rng):
     else:
         modelo.fit(X_tr, y_cod)
     p = modelo.predict_proba(X_te)
+    
+    # reconstruimos la matriz de probabilidades completa respetando el orden de CLASES
     P = np.zeros((len(X_te), len(clases)))
     for j, c in enumerate(presentes):
         P[:, clases.index(c)] = p[:, j]
     return P
 
 
-### Métricas
 def metricas(y, pred, P, clases):
     m = {"n": len(y),
          "accuracy": accuracy_score(y, pred),
          "balanced_accuracy": balanced_accuracy_score(y, pred),
-         # solo con las clases que aparecen (los bancos casi no tienen D)
+         # filtramos labels presentes en y para no penalizar con ceros clases que no existen en el grupo
          "macro_f1": f1_score(y, pred, labels=[c for c in clases if c in set(y)], average="macro",
                               zero_division=0)}
     if P is not None:
@@ -143,14 +147,15 @@ def metricas(y, pred, P, clases):
         validas = [j for j in range(len(clases)) if 0 < Y[:, j].sum() < len(y)]
         if validas:
             m["roc_auc_macro"] = np.mean([roc_auc_score(Y[:, j], P[:, j]) for j in validas])
+        # PR-AUC sirve mas que ROC-AUC para las clases minoritarias (bajas o notas D)
         for c in ("baja", "sube", "D", "C"):
             if c in clases and Y[:, clases.index(c)].sum() > 0:
                 m[f"pr_auc_{c}"] = average_precision_score(Y[:, clases.index(c)], P[:, clases.index(c)])
     return m
 
 
-### Validación temporal
 def validar(ds, tarea, feats, modelos):
+    # validacion con ventana expansiva: entrenamos hasta t-1 y evaluamos en t
     clases = CLASES[tarea]
     ycol = OBJETIVO[tarea]
     d = ds.dropna(subset=[ycol]).reset_index(drop=True)
@@ -179,7 +184,7 @@ def validar(ds, tarea, feats, modelos):
 def resumir(pred, tarea):
     clases, ycol = CLASES[tarea], OBJETIVO[tarea]
     filas, filas_tipo = [], []
-    una = pred[(pred["modelo"] == pred["modelo"].iat[0]) & (pred["variables"] == "completo")]
+    una = pred[(pred["modelo"] == pred["modelo"].iat[0]) & (pred["variables"] == pred["variables"].iat[0])]
     filas.append({"modelo": "Persistencia (línea base)", "variables": "rating",
                   **metricas(una[ycol].to_numpy(), una["persistencia"].to_numpy(), None, clases)})
     for tipo, g in una.groupby("tipo"):
@@ -196,7 +201,6 @@ def resumir(pred, tarea):
     return res, pd.DataFrame(filas_tipo)
 
 
-### Gráficos y proyección
 def graficar_confusion(pred, tarea, archivo):
     clases, ycol = CLASES[tarea], OBJETIVO[tarea]
     g0 = pred[pred["variables"] == "completo"]
@@ -247,11 +251,12 @@ def graficar_importancia(ds, tarea, cols, archivo):
 
 
 def proyectar(ds, feats, modelos):
+    # entrenamos con todo el historico disponible hasta el ultimo corte para predecir t+1
     ultimo = ds["t"].max()
     actual = ds[ds["t"] == ultimo].copy()
-    salida = actual[["entidad", "tipo", "periodo", "categoria_actual", "nota"]].copy()
+    salida = actual[["clave", "entidad", "tipo", "periodo", "categoria_actual", "nota"]].copy()
     rng = np.random.default_rng(SEMILLA)
-    cols = feats["completo"]
+    cols = feats["compacto"]  # usamos el subset compacto que dio mejor balance en backtesting
     for tarea in ("categoria", "cambio"):
         ycol, clases = OBJETIVO[tarea], CLASES[tarea]
         d = ds.dropna(subset=[ycol])
@@ -264,7 +269,6 @@ def proyectar(ds, feats, modelos):
     return salida
 
 
-### Main
 def main():
     OUT.mkdir(exist_ok=True)
     ds = pd.read_csv(PROC / "dataset_modelo.csv")
@@ -273,8 +277,12 @@ def main():
     print(f"Modelos: {list(modelos)}")
     print({k: len(v) for k, v in feats.items()}, "variables por conjunto")
 
+    # flags por consola para no tener que reentrenar todo si solo queremos ajustar graficos o proyeccion
     solo_metricas = "--solo-metricas" in sys.argv
+    solo_proyeccion = "--solo-proyeccion" in sys.argv
     for tarea in ("categoria", "cambio"):
+        if solo_proyeccion:
+            break
         print(f"\n=== Tarea: {tarea} ===")
         if solo_metricas:
             pred = pd.read_csv(OUT / f"predicciones_oos_{tarea}.csv")

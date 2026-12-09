@@ -1,7 +1,3 @@
-# Paso 2: lee todos los excel descargados y arma un solo panel
-# Salida: data/processed/indicadores_panel.csv (fecha, tipo, entidad, indicador, valor)
-# Los nombres de los indicadores cambian entre años y tipos, por eso se pasan a un nombre fijo
-
 from __future__ import annotations
 
 import re
@@ -22,7 +18,7 @@ SALIDA = Path("data/processed/indicadores_panel.csv")
 
 
 def leer_excel(ruta: Path) -> dict[str, pd.DataFrame]:
-    # algunos .XLS de la SBS en realidad son .xlsx
+    # probamos varios engines porque la sbs sube archivos .xls que por dentro son xml o xlsx
     for engine in (None, "openpyxl", "xlrd"):
         try:
             return pd.read_excel(ruta, sheet_name=None, header=None, engine=engine)
@@ -36,6 +32,8 @@ def archivos() -> list[tuple[str, str, Path]]:
     for codigo in BOLETINES:
         for f in sorted((RAW / codigo).glob("*.xls")):
             salida.append((codigo, f.stem, f))
+    
+    # fallback: si aun no se descargaron los boletines B-2401 nuevos, jalamos de la carpeta antigua de bancos
     if not any(c == "B-2401" for c, _, _ in salida) and LEGADO_BANCOS.exists():
         for f in sorted(LEGADO_BANCOS.glob("*.xls")):
             m = re.match(r"(\d{4})_(\w+)", f.stem)
@@ -47,7 +45,7 @@ def archivos() -> list[tuple[str, str, Path]]:
 def main():
     lista = archivos()
     if not lista:
-        raise SystemExit("No hay archivos. Corran primero: python ml/01_descarga_indicadores.py")
+        raise SystemExit("No hay archivos. Corre primero: python ml/01_descarga_indicadores.py")
 
     filas, sin_mapear, errores = [], {}, []
     for codigo, fecha, ruta in lista:
@@ -56,24 +54,29 @@ def main():
         except ValueError as e:
             errores.append(str(e))
             continue
+        
+        # varios excel traen hojas de caratula o notas, agarramos la primera que tenga tabla de datos
         registros = []
         for df in hojas.values():
             registros = indicadores_por_entidad(df)
             if registros:
                 break
+        
         for reg in registros:
             canon = indicador_canonico(reg["indicador"])
             if canon is None:
+                # guardamos los nombres que no matchearon para ver despues si vale la pena agregarlos
                 sin_mapear[reg["indicador"]] = sin_mapear.get(reg["indicador"], 0) + 1
                 continue
             filas.append({"fecha": fecha, "tipo": BOLETINES[codigo], "entidad_ind": reg["entidad"],
                           "indicador": canon, "valor": reg["valor"]})
 
     panel = pd.DataFrame(filas)
-    # quitamos los totales del sistema
+    # filtramos las columnas de consolidados del sistema (Total Banca Multiple, Promedio Cajas, etc.)
     panel = panel[~panel["entidad_ind"].str.contains(r"total|promedio|sistema", case=False, regex=True)]
     panel["clave"] = panel["entidad_ind"].map(clave_entidad)
-    # si un indicador sale repetido nos quedamos con el primero
+    
+    # por si un mismo ratio aparece duplicado en distintas secciones del boletin
     panel = panel.drop_duplicates(["fecha", "tipo", "clave", "indicador"], keep="first")
     panel = panel[["fecha", "tipo", "entidad_ind", "clave", "indicador", "valor"]].sort_values(
         ["tipo", "clave", "fecha", "indicador"])
@@ -92,7 +95,7 @@ def main():
           .round(0).to_string())
     if sin_mapear:
         top = sorted(sin_mapear.items(), key=lambda kv: -kv[1])[:15]
-        print("\nIndicadores no usados más frecuentes (agreguen reglas en sbs_comun.py si les sirven):")
+        print("\nIndicadores no usados más frecuentes (revisar reglas en sbs_comun.py si sirven):")
         for nombre, n in top:
             print(f"  {n:5d}  {nombre}")
     _ = base

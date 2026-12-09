@@ -1,10 +1,3 @@
-# Paso 1: descarga de indicadores financieros de la SBS
-# Boletines: B-2401 (bancos), B-3301 (financieras), C-1301 (cajas municipales), C-2301 (cajas rurales)
-# Se guardan en data/raw/indicadores_todos/{codigo}/{AAAA-MM}.xls
-# Uso: python ml/01_descarga_indicadores.py            -> 2012 hasta hoy
-#      python ml/01_descarga_indicadores.py 2015 2026  -> solo ese rango de años
-# Si el archivo ya existe no se vuelve a descargar. Para bancos se reusan los de data/raw/indicadores_financieros
-
 from __future__ import annotations
 
 import shutil
@@ -20,14 +13,16 @@ from sbs_comun import BOLETINES, CODIGOS_MES, MESES
 
 BASE = "https://intranet2.sbs.gob.pe/estadistica/financiera"
 DESTINO = Path("data/raw/indicadores_todos")
-LEGADO_BANCOS = Path("data/raw/indicadores_financieros")  # los que ya teníamos de bancos
+LEGADO_BANCOS = Path("data/raw/indicadores_financieros")
 
 
 def url(codigo: str, anio: int, mes: int) -> str:
+    # patron fijo de rutas en la intranet de la sbs (ej. .../2024/Marzo/B-2401-ma2024.XLS)
     return f"{BASE}/{anio}/{MESES[mes - 1]}/{codigo}-{CODIGOS_MES[mes - 1]}{anio}.XLS"
 
 
 def copiar_legado(dest: Path, anio: int, mes: int) -> bool:
+    # si ya teniamos los excel de bancos descargados de antes, los copiamos para no pedirlos de nuevo
     origen = LEGADO_BANCOS / f"{anio}_{MESES[mes - 1]}.xls"
     if origen.exists():
         shutil.copy(origen, dest)
@@ -43,9 +38,12 @@ def descargar(client: httpx.Client, codigo: str, anio: int, mes: int) -> str:
         return "ya"
     if codigo == "B-2401" and copiar_legado(dest, anio, mes):
         return "copiado"
+    
+    # hasta 3 intentos por si la web de la sbs se queda colgada o corta la conexion
     for intento in range(3):
         try:
             r = client.get(url(codigo, anio, mes), timeout=40)
+            # validamos peso > 1KB porque a veces devuelve una pagina html de error con status 200
             if r.status_code == 200 and len(r.content) > 1000:
                 dest.write_bytes(r.content)
                 return "ok"
@@ -58,6 +56,7 @@ def descargar(client: httpx.Client, codigo: str, anio: int, mes: int) -> str:
 
 
 def main():
+    # permite pasar rango de años y codigos por consola; si no, baja todo desde 2012
     args = sys.argv[1:]
     anio_ini = int(args[0]) if len(args) > 0 else 2012
     anio_fin = int(args[1]) if len(args) > 1 else date.today().year
@@ -65,7 +64,8 @@ def main():
 
     hoy = date.today()
     resumen = {c: {"ok": 0, "ya": 0, "copiado": 0, "falta": []} for c in codigos}
-    # verify=False porque el certificado de la SBS da error a veces
+    
+    # verify=False porque el certificado SSL de intranet2.sbs suele tirar error
     with httpx.Client(headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True, verify=False) as client:
         for codigo in codigos:
             print(f"\n=== {codigo} ({BOLETINES.get(codigo, '?')}) ===")
@@ -80,7 +80,7 @@ def main():
                         resumen[codigo]["falta"].append(f"{anio}-{mes:02d} ({estado})")
                     if estado == "ok":
                         print(f"  {anio}-{mes:02d} descargado")
-                        time.sleep(0.3)  # pausa para no saturar la página
+                        time.sleep(0.3)  # pequeña pausa para que no nos bloqueen la ip
 
     print("\nResumen:")
     for codigo, r in resumen.items():
